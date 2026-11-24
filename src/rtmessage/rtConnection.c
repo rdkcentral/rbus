@@ -424,15 +424,35 @@ rtConnection_ConnectAndRegister(rtConnection con, rtTime_t* reconnect_time)
   /*on reconnect, add back all listeners */
   for (i = 0; i < RTMSG_LISTENERS_MAX; ++i)
   {
+    char* expression = NULL;
+    uint32_t subscription_id = 0;
+
+    /* Copy under the lock; sending takes con->mutex itself. */
+    pthread_mutex_lock(&con->mutex);
     if (con->listeners[i].in_use)
+    {
+      expression = strdup(con->listeners[i].expression);
+      if (!expression)
+      {
+        pthread_mutex_unlock(&con->mutex);
+        rtLog_Error("failed to restore listener subscription on reconnect");
+        con->reconnect_in_progress = 0;
+        return rtErrorFromErrno(ENOMEM);
+      }
+      subscription_id = con->listeners[i].subscription_id;
+    }
+    pthread_mutex_unlock(&con->mutex);
+
+    if (expression)
     {
       rtMessage m;
       rtMessage_Create(&m);
       rtMessage_SetInt32(m, "add", 1);
-      rtMessage_SetString(m, "topic", con->listeners[i].expression);
-      rtMessage_SetInt32(m, "route_id", con->listeners[i].subscription_id);
+      rtMessage_SetString(m, "topic", expression);
+      rtMessage_SetInt32(m, "route_id", subscription_id);
       rtConnection_SendMessage(con, m, "_RTROUTED.INBOX.SUBSCRIBE");
       rtMessage_Release(m);
+      free(expression);
 
       /*TODO: we need to readd all the aliases too -- would this allow rbus to recover from broker crash ?*/
     }
