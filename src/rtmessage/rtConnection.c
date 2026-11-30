@@ -436,6 +436,8 @@ rtConnection_ConnectAndRegister(rtConnection con, rtTime_t* reconnect_time)
       {
         pthread_mutex_unlock(&con->mutex);
         rtLog_Error("failed to restore listener subscription on reconnect");
+        /* Force waiting/active callers to see a disconnect while keeping con->fd != -1 so the next attempt replays listeners. */
+        shutdown(con->fd, SHUT_RDWR);
         con->reconnect_in_progress = 0;
         return rtErrorFromErrno(ENOMEM);
       }
