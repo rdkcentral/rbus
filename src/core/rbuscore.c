@@ -486,7 +486,6 @@ static void dispatch_method_call(rbusMessage msg, const rtMessageHeader *hdr, se
     if(NULL == method_name || '\0' == method_name[0])
     {
         RBUSCORELOG_DEBUG("Dropping malformed method call without a method name");
-        rbus_clearOpenTelemetryContext();
         rbus_sendResponse(hdr, NULL);
         return;
     }
