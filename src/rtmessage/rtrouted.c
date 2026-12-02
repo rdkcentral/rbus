@@ -935,8 +935,7 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
 {
   char const* inbox = NULL;
   rtMessage m;
-  rtError rc;
-
+  
   if(RT_OK != rtMessage_FromBytes(&m, buff, n))
   {
     rtLog_Warn("Bad Hello message");
