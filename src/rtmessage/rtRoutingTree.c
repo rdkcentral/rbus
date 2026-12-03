@@ -115,25 +115,29 @@ static void freeTreeRoute(void* p)
 static int validateExpression(const char* expr)
 {
     int token_count = 1;
-    int token_length = 0;
+    size_t token_length = 0;
     int result = 0;
 
     if(!expr || !*expr)
         return -1;
- 
+
+    token_length = strlen(expr);
+    if(token_length && expr[token_length - 1] == '.')
+        token_length--;
+
     while(*expr)
     {
         if(*expr == '.')
-	{
-	    if(*(expr + 1) == '.')
-	    {
-	       result = -1;
-	       break;
-	    }
-	    token_count++;
-	}
-        token_length++;
-        expr++;	
+        {
+            if(*(expr + 1) == '.')
+            {
+               result = -1;
+               break;
+            }
+            if(*(expr + 1) != '\0')
+                token_count++;
+        }
+        expr++;
     }
 
     if((token_length >= MAX_TOKEN_BUFFER_SIZE) || (token_count > MAX_TOKENS))
