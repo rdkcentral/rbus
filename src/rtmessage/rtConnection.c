@@ -1362,7 +1362,7 @@ rtConnection_AddListenerWithId(rtConnection con, char const* expression, uint32_
   rtMessage_Create(&m);
   rtMessage_SetInt32(m, "add", 1);
   rtMessage_SetString(m, "topic", expression);
-  rtMessage_SetInt32(m, "route_id", con->listeners[i].subscription_id);
+  rtMessage_SetInt32(m, "route_id", expressionId);
   rtConnection_SendMessage(con, m, "_RTROUTED.INBOX.SUBSCRIBE");
   rtMessage_Release(m);
 
@@ -1452,42 +1452,46 @@ rtConnection_AddAlias(rtConnection con, char const* existing, const char *alias)
 {
   int i;
   rtError ret = RT_OK;
+  uint32_t subscription_id = 0;
 
   if (!con)
     return rtErrorFromErrno(EINVAL);
 
+  /* Find the listener under the lock; sending takes con->mutex itself. */
+  pthread_mutex_lock(&con->mutex);
   for (i = 0; i < RTMSG_LISTENERS_MAX; ++i)
   {
-    if (1 == con->listeners[i].in_use)
+    if (1 == con->listeners[i].in_use &&
+        0 == strncmp(con->listeners[i].expression, existing, (strlen(con->listeners[i].expression) + 1)))
     {
-      if(0 == strncmp(con->listeners[i].expression, existing, (strlen(con->listeners[i].expression) + 1)))
-      {
-        rtMessage m;
-        rtMessage res;
-        rtMessage_Create(&m);
-        rtMessage_SetInt32(m, "add", 1);
-        rtMessage_SetString(m, "topic", alias);
-        rtMessage_SetInt32(m, "route_id", con->listeners[i].subscription_id);
-        ret = rtConnection_SendRequest(con, m, "_RTROUTED.INBOX.SUBSCRIBE", &res, 6000);
-        if(RT_OK == ret)
-        {
-            int result = 0;
-            rtMessage_GetInt32(res, "result", &result);
-            ret = result;
-            if(RT_ERROR_DUPLICATE_ENTRY == result)
-                rtLog_Error("Failed to register %s. Duplicate entry", alias);
-            else if (RT_ERROR_PROTOCOL_ERROR == result)
-                rtLog_Error("Failed to register %s because the scaler or table is already registered", alias);
-            rtMessage_Release(res);
-        }
-        rtMessage_Release(m);
-        break;
-      }
+      subscription_id = con->listeners[i].subscription_id;
+      break;
     }
   }
+  pthread_mutex_unlock(&con->mutex);
 
   if (i >= RTMSG_LISTENERS_MAX)
     return rtErrorFromErrno(ENOMEM);
+
+  rtMessage m;
+  rtMessage res;
+  rtMessage_Create(&m);
+  rtMessage_SetInt32(m, "add", 1);
+  rtMessage_SetString(m, "topic", alias);
+  rtMessage_SetInt32(m, "route_id", subscription_id);
+  ret = rtConnection_SendRequest(con, m, "_RTROUTED.INBOX.SUBSCRIBE", &res, 6000);
+  if(RT_OK == ret)
+  {
+      int result = 0;
+      rtMessage_GetInt32(res, "result", &result);
+      ret = result;
+      if(RT_ERROR_DUPLICATE_ENTRY == result)
+          rtLog_Error("Failed to register %s. Duplicate entry", alias);
+      else if (RT_ERROR_PROTOCOL_ERROR == result)
+          rtLog_Error("Failed to register %s because the scaler or table is already registered", alias);
+      rtMessage_Release(res);
+  }
+  rtMessage_Release(m);
 
   return ret;
 }
@@ -1495,31 +1499,34 @@ rtError
 rtConnection_RemoveAlias(rtConnection con, char const* existing, const char *alias)
 {
   int i;
+  uint32_t subscription_id = 0;
 
   if (!con)
     return rtErrorFromErrno(EINVAL);
 
+  /* Find the listener under the lock; sending takes con->mutex itself. */
+  pthread_mutex_lock(&con->mutex);
   for (i = 0; i < RTMSG_LISTENERS_MAX; ++i)
   {
-    if (1 == con->listeners[i].in_use)
+    if (1 == con->listeners[i].in_use &&
+        0 == strncmp(con->listeners[i].expression, existing, (strlen(con->listeners[i].expression) + 1)))
     {
-      if(0 == strncmp(con->listeners[i].expression, existing, (strlen(con->listeners[i].expression) + 1)))
-      {
-        rtMessage m;
-        rtMessage_Create(&m);
-        rtMessage_SetInt32(m, "add", 0);
-        rtMessage_SetString(m, "topic", alias);
-        rtMessage_SetInt32(m, "route_id", con->listeners[i].subscription_id);
-        rtConnection_SendMessage(con, m, "_RTROUTED.INBOX.SUBSCRIBE");
-        rtMessage_Release(m);
-        break;
-      }
+      subscription_id = con->listeners[i].subscription_id;
+      break;
     }
-
   }
+  pthread_mutex_unlock(&con->mutex);
 
   if (i >= RTMSG_LISTENERS_MAX)
     return rtErrorFromErrno(ENOMEM);
+
+  rtMessage m;
+  rtMessage_Create(&m);
+  rtMessage_SetInt32(m, "add", 0);
+  rtMessage_SetString(m, "topic", alias);
+  rtMessage_SetInt32(m, "route_id", subscription_id);
+  rtConnection_SendMessage(con, m, "_RTROUTED.INBOX.SUBSCRIBE");
+  rtMessage_Release(m);
 
   return 0;
 }
