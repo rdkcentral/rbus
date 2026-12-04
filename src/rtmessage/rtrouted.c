@@ -415,10 +415,49 @@ rtRouted_ParseConfig(char const* fname)
 static rtError
 rtRouted_ClearRoute(rtRouteEntry* route);
 
+static rtConnectedClient*
+rtRouted_FindInboxOwner(char const* inbox)
+{
+  size_t i;
+
+  if (!inbox || strstr(inbox, ".INBOX.") == NULL)
+    return NULL;
+
+  for (i = 0; i < rtVector_Size(gRoutes); i++)
+  {
+    rtRouteEntry* route = (rtRouteEntry*)rtVector_At(gRoutes, i);
+
+    if (route && route->subscription && route->subscription->client &&
+        0 == strcmp(route->expression, inbox))
+    {
+      return route->subscription->client;
+    }
+  }
+
+  return NULL;
+}
+
 static rtError
 rtRouted_AddRoute(rtRouteMessageHandler handler, char const* exp, rtSubscription* subscription)
 {
   rtError rc;
+
+  if (strstr(exp, ".INBOX."))
+  {
+    rtConnectedClient* owner = rtRouted_FindInboxOwner(exp);
+    if (owner && owner != subscription->client)
+    {
+      rtLog_Warn("Rejecting inbox route %s owned by another client", exp);
+      free(subscription);
+      return RT_ERROR_DUPLICATE_ENTRY;
+    }
+    if (owner == subscription->client)
+    {
+      free(subscription);
+      return RT_OK;
+    }
+  }
+
   rtRouteEntry* route = (rtRouteEntry *) rt_calloc(1, sizeof(rtRouteEntry));
   route->subscription = subscription;
   route->message_handler = handler;
@@ -699,8 +738,6 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
 {
   ssize_t bytes_sent;
 
-  (void) sender;
-
   if(1 == g_enable_traffic_monitor)
     rtRouted_TrafficMonitorLog(sender, hdr, buff, n, subscription);
 
@@ -712,10 +749,28 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   new_header.control_data = subscription->id;
   new_header.payload_length = hdr->payload_length;
   new_header.topic_length = hdr->topic_length;
-  new_header.reply_topic_length = hdr->reply_topic_length;
   new_header.flags = hdr->flags;
   rtString_Copy(new_header.topic, hdr->topic, RTMSG_HEADER_MAX_TOPIC_LENGTH);
-  rtString_Copy(new_header.reply_topic, hdr->reply_topic, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+  if(hdr->flags & rtMessageFlags_Request)
+  {
+    if(!sender || sender->inbox[0] == '\0')
+    {
+      rtLog_Warn("Rejecting request forward without bound sender inbox");
+      return RT_FAIL;
+    }
+    if (!rtRouted_FindInboxOwner(sender->inbox) ||
+        rtRouted_FindInboxOwner(sender->inbox) != sender)
+    {
+      rtLog_Warn("Rejecting request with non-owned sender inbox %s", sender->inbox);
+      return RT_FAIL;
+    }
+    new_header.reply_topic_length = rtString_Copy(new_header.reply_topic, sender->inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+  }
+  else
+  {
+    new_header.reply_topic_length = hdr->reply_topic_length;
+    rtString_Copy(new_header.reply_topic, hdr->reply_topic, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+  }
 
 #ifdef MSG_ROUNDTRIP_TIME
   new_header.T1 = hdr->T1;
@@ -848,27 +903,33 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
     {
       if(1 == add_subscrption)
       {
-        for (i = 0; i < rtVector_Size(gRoutes); i++)
+        if (strstr(expression, ".INBOX."))
         {
-          rtRouteEntry* route = (rtRouteEntry *) rtVector_At(gRoutes, i);
-          if (route->subscription && (route->subscription->client == sender) && (route->subscription->id == route_id))
+          rtConnectedClient* owner = rtRouted_FindInboxOwner(expression);
+          if (owner != sender)
           {
-            rc = rtRouted_AddAlias(expression, route);
-            break;
+            rtLog_Warn("Rejecting inbox subscription %s from non-owner %s", expression, sender->ident);
+            rc = RT_ERROR_DUPLICATE_ENTRY;
           }
         }
-        if(i == rtVector_Size(gRoutes))
-        {
-          rtSubscription* subscription = (rtSubscription *) rt_calloc(1, sizeof(rtSubscription));
-          subscription->id = route_id;
-          subscription->client = sender;
-          rc = rtRouted_AddRoute(rtRouted_ForwardMessage, expression, subscription);
 
-          if(rc == RT_OK && strstr(expression, ".INBOX.") && sender->inbox[0] == '\0')
+        if(rc == RT_OK)
+        {
+          for (i = 0; i < rtVector_Size(gRoutes); i++)
           {
-            rtString_Copy(sender->inbox, expression, RTMSG_HEADER_MAX_TOPIC_LENGTH);
-            rtLog_Debug("init client inbox to %s", sender->inbox);
-            rtRouted_SendAdvisoryMessage(sender, rtAdviseClientConnect);
+            rtRouteEntry* route = (rtRouteEntry *) rtVector_At(gRoutes, i);
+            if (route->subscription && (route->subscription->client == sender) && (route->subscription->id == route_id))
+            {
+              rc = rtRouted_AddAlias(expression, route);
+              break;
+            }
+          }
+          if(i == rtVector_Size(gRoutes) && !strstr(expression, ".INBOX."))
+          {
+            rtSubscription* subscription = (rtSubscription *) rt_calloc(1, sizeof(rtSubscription));
+            subscription->id = route_id;
+            subscription->client = sender;
+            rc = rtRouted_AddRoute(rtRouted_ForwardMessage, expression, subscription);
           }
         }
       }
@@ -933,14 +994,50 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
     rtLog_Warn("Sender %s", sender->ident);
     return;
   }
-  rtMessage_GetString(m, "inbox", &inbox);
+
+  if (RT_OK != rtMessage_GetString(m, "inbox", &inbox) || !inbox || inbox[0] == '\0' ||
+      validate_string(inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH) != 0 ||
+      NULL == strstr(inbox, ".INBOX."))
+  {
+    rtLog_Warn("Bad Hello message: invalid inbox from %s", sender ? sender->ident : "unknown");
+    rtMessage_Release(m);
+    return;
+  }
+
+  rtConnectedClient* owner = rtRouted_FindInboxOwner(inbox);
+  if (owner && owner != sender)
+  {
+    rtLog_Warn("Rejecting inbox %s owned by another client", inbox);
+    rtMessage_Release(m);
+    return;
+  }
+
+  if (sender->inbox[0] != '\0' && 0 != strcmp(sender->inbox, inbox))
+  {
+    rtLog_Warn("Rejecting second inbox %s from client %s", inbox, sender->ident);
+    rtMessage_Release(m);
+    return;
+  }
 
   rtSubscription* subscription = (rtSubscription *) rt_malloc(sizeof(rtSubscription));
+  if (!subscription)
+  {
+    rtLog_Warn("Failed to allocate subscription for inbox %s", inbox);
+    rtMessage_Release(m);
+    return;
+  }
+
   subscription->id = 0;
   subscription->client = sender;
   rc = rtRouted_AddRoute(rtRouted_ForwardMessage, inbox, subscription);
-  if (rc != RT_OK)
+  if (rc == RT_OK)
+  {
+    rtString_Copy(sender->inbox, inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+  }
+  else
+  {
     rtLog_Warn("Failed to add inbox route [%s] for [%s]: %d", inbox, sender->ident, rc);
+  }
 
   rtMessage_Release(m);
 
@@ -1256,15 +1353,15 @@ rtRouted_OnMessageDiagnostics(rtConnectedClient* sender, rtMessageHeader* hdr, u
     return;
   }
 
-  if (rtMessage_FromBytes(&msg, buff, n) != RT_OK)
+  if (RT_OK != rtMessage_FromBytes(&msg, buff, n))
   {
-    rtLog_Warn("Rejected diagnostics: invalid message");
+    rtLog_Warn("Invalid diagnostics message.");
     return;
   }
 
-  if (rtMessage_GetString(msg, RTROUTER_DIAG_CMD_KEY, &cmd) != RT_OK || !cmd || !*cmd)
+  if (RT_OK != rtMessage_GetString(msg, RTROUTER_DIAG_CMD_KEY, &cmd) || !cmd)
   {
-    rtLog_Warn("Rejected diagnostics: missing or invalid command");
+    rtLog_Warn("Invalid diagnostics message: missing command.");
     rtMessage_Release(msg);
     return;
   }
@@ -1422,6 +1519,7 @@ rtRouted_OnMessageKeyExchange(rtConnectedClient* sender, rtMessageHeader* hdr, u
   (void)hdr;
 
   rtMessage_FromBytes(&msg, buff, n);
+
   err = rtMessage_GetString(msg, "type", &type);
   if (err != RT_OK || !type)
     return;
@@ -1443,6 +1541,7 @@ rtRouted_OnMessageKeyExchange(rtConnectedClient* sender, rtMessageHeader* hdr, u
         prep_reply_header_from_request(&new_header, hdr);
         if(rtRouted_SendMessage(&new_header, response, NULL) != RT_OK)
           rtLog_Error("key exchange response couldn't be sent.");
+        rtMessage_Release(response);
       }
 
       if(sender->encryption_key)
@@ -1456,6 +1555,8 @@ rtRouted_OnMessageKeyExchange(rtConnectedClient* sender, rtMessageHeader* hdr, u
       }
     }
   }
+
+  rtMessage_Release(msg);
 }
 #endif
 
@@ -1744,21 +1845,26 @@ rtConnectedClient_Read(rtConnectedClient* clnt)
           clock_gettime(CLOCK_MONOTONIC, &g_entry_exit_timestamps[g_timestamp_index][0]);
 #endif
         size_t payload = (size_t)clnt->header.payload_length;
+        if (payload > RTMSG_MAX_PAYLOAD_LENGTH)
+        {
+          rtLog_Info("Requested payload_length (%u) exceeds maximum supported size (%zu). Rejecting and disconnecting client.",
+                     clnt->header.payload_length, RTMSG_MAX_PAYLOAD_LENGTH);
+          rtConnectedClient_Reset(clnt);
+          return RT_ERROR;
+        }
         if (clnt->bytes_to_read > (SIZE_MAX - payload))
         {
-          rtLog_Info("Requested payload_length (%u) would overflow size_t. Message will be dropped.", clnt->header.payload_length);
-          _rtConnection_ReadAndDropBytes(clnt->fd, clnt->header.payload_length);
+          rtLog_Info("Requested payload_length (%u) would overflow size_t. Rejecting and disconnecting client.", clnt->header.payload_length);
           rtConnectedClient_Reset(clnt);
-          break;
+          return RT_ERROR;
         }
         clnt->bytes_to_read += payload;
         clnt->state = rtConnectionState_ReadPayload;
         if (clnt->bytes_to_read > (SIZE_MAX - clnt->bytes_read))
         {
-          rtLog_Info("Requested incoming data size would overflow size_t. Message will be dropped.");
-          _rtConnection_ReadAndDropBytes(clnt->fd, clnt->header.payload_length);
+          rtLog_Info("Requested incoming data size would overflow size_t. Rejecting and disconnecting client.");
           rtConnectedClient_Reset(clnt);
-          break;
+          return RT_ERROR;
         }
         size_t incoming_data_size = clnt->bytes_to_read + clnt->bytes_read;
         if(clnt->read_buffer_capacity < incoming_data_size)
@@ -1772,10 +1878,9 @@ rtConnectedClient_Read(rtConnectedClient* clnt)
           }
           else
           {
-            rtLog_Info("Couldn't reallocate read buffer to accommodate %zu bytes. Message will be dropped.", incoming_data_size);
-            _rtConnection_ReadAndDropBytes(clnt->fd, clnt->header.payload_length);
+            rtLog_Info("Couldn't reallocate read buffer to accommodate %zu bytes. Rejecting and disconnecting client.", incoming_data_size);
             rtConnectedClient_Reset(clnt);
-            break;
+            return RT_ERROR;
           }
         }
       }
@@ -1902,6 +2007,39 @@ void freeRoute(void* p)
   free(route);
 }
 
+static FILE* rtrouted_open_pid_file(const char* path)
+{
+  int fd;
+  struct stat st;
+  int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NONBLOCK;
+
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+
+  fd = open(path, flags, 0600);
+  if(fd < 0)
+  {
+    rtLog_Warn("failed to open pid file %s: %s", path, strerror(errno));
+    return NULL;
+  }
+
+  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+  {
+    rtLog_Warn("refusing to use non-regular pid file %s", path);
+    close(fd);
+    return NULL;
+  }
+
+  if(fchmod(fd, 0600) != 0)
+  {
+    rtLog_Warn("failed to secure pid file permissions %s: %s", path, strerror(errno));
+    close(fd);
+    return NULL;
+  }
+
+  return fdopen(fd, "w");
+}
 
 int main(int argc, char* argv[])
 {
@@ -1937,7 +2075,7 @@ int main(int argc, char* argv[])
   rtRoutingTree_Create(&gRoutingTree);
   rtList_Create(&g_discovery_result);
 
-  FILE* pid_file = fopen("/tmp/rtrouted.pid", "w");
+  FILE* pid_file = rtrouted_open_pid_file("/tmp/rtrouted.pid");
   if (!pid_file)
   {
     printf("failed to open pid file. %s\n", strerror(errno));
