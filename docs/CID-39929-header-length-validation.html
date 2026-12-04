@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Technical note on CID-39929 RT message header length validation in rbus.">
+  <title>CID-39929 - RT Message Header Length Validation</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Segoe UI", Arial, sans-serif;
+      color: #17212b;
+      background: #f3f6f9;
+    }
+
+    body {
+      max-width: 1000px;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 3rem;
+      line-height: 1.6;
+    }
+
+    header, section {
+      margin-bottom: 1.25rem;
+      padding: 1.5rem;
+      border: 1px solid #d5dee7;
+      border-radius: 10px;
+      background: #fff;
+    }
+
+    h1, h2 {
+      line-height: 1.25;
+      color: #123b5d;
+    }
+
+    h1 { margin-top: 0; }
+    h2 { margin-top: 0; }
+
+    code, pre {
+      font-family: Consolas, "Courier New", monospace;
+    }
+
+    code {
+      overflow-wrap: anywhere;
+      color: #173c60;
+    }
+
+    pre {
+      overflow-x: auto;
+      padding: 1rem;
+      border-radius: 6px;
+      background: #f1f5f8;
+    }
+
+    .status {
+      display: inline-block;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      color: #14532d;
+      background: #dcfce7;
+      font-weight: 600;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th, td {
+      padding: 0.65rem;
+      border: 1px solid #d5dee7;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th { background: #f1f5f8; }
+
+    .mermaid {
+      text-align: center;
+    }
+
+    .note {
+      padding-left: 1rem;
+      border-left: 4px solid #2676a8;
+    }
+
+    @media (max-width: 600px) {
+      body { padding: 1rem 0.75rem 2rem; }
+      header, section { padding: 1rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p><span class="status">Fix documented</span></p>
+    <h1>CID-39929: RT Message Header Length Validation</h1>
+    <p>
+      This note describes the untrusted header-length issue in
+      <code>rtConnection_Read</code> and the validation now performed before
+      reading the rest of an incoming header.
+    </p>
+    <p>
+      Related change: <a href="https://github.com/rdkcentral/rbus/pull/539">rdkcentral/rbus PR #539</a>
+    </p>
+  </header>
+
+  <main>
+    <section>
+      <h2>Issue</h2>
+      <p>
+        The peer controls the message bytes received by <code>rtConnection_Read</code>.
+        The function first reads the six-byte preamble into
+        <code>con-&gt;recv_buffer</code>, then decodes the 16-bit
+        <code>header_length</code> at <code>RTMESSAGEHEADER_HDR_LENGTH_OFFSET</code>.
+        Before the fix, that untrusted value was used to calculate the remaining
+        read size without checking that it described a valid header and fit in
+        the receive buffer.
+      </p>
+      <table>
+        <thead>
+          <tr><th>Malformed value</th><th>Risk before validation</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Less than 6 bytes</td>
+            <td>
+              Subtracting the preamble size could produce a negative count or an
+              unexpectedly large count after conversion.
+            </td>
+          </tr>
+          <tr>
+            <td>6 through 31 bytes</td>
+            <td>
+              The declared header did not contain the minimum structural fields;
+              later header decoding could read fields that were not received.
+            </td>
+          </tr>
+          <tr>
+            <td>Greater than receive-buffer capacity</td>
+            <td>
+              The read could write beyond <code>con-&gt;recv_buffer</code>.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Fix</h2>
+      <p>
+        Immediately after decoding the length from the preamble,
+        <code>rtConnection_Read</code> rejects it if it is below
+        <code>RTMESSAGEHEADER_MINIMUM_SIZE_BYTES</code> or above
+        <code>con-&gt;recv_buffer_capacity</code>. Rejection happens before the
+        second <code>rtConnection_ReadUntil</code> call. Only a validated length
+        is used to calculate <code>header_length - RTMESSAGEHEADER_PREAMBLE_LENGTH</code>.
+      </p>
+      <p>
+        The size is derived from named components rather than a hard-coded
+        literal: the base header size is 28 bytes, the string-length component
+        is 4 bytes, and the optional round-trip timestamp component is 40 bytes.
+        <code>kSizeWithoutStringsInBytes</code> is a global constant used by
+        encoding and the minimum-size calculation. When timestamps are enabled,
+        the encoder includes the 40-byte timestamp block; the decoder's minimum
+        still permits legacy headers that omit optional timestamps.
+      </p>
+      <p>
+        Header decoding also bounds topic and reply-topic lengths against the
+        bytes available in the declared header, explicitly terminates decoded
+        strings, and checks that the closing marker is within the header.
+      </p>
+    </section>
+
+    <section>
+      <h2>Receive-path flow</h2>
+      <pre class="mermaid">
+flowchart TD
+    A[Read 6-byte preamble] --> B[Decode header_length]
+    B --> C{Below minimum size?}
+    C -- Yes --> X[Reject header and stop]
+    C -- No --> D{Above receive-buffer capacity?}
+    D -- Yes --> X
+    D -- No --> E[Read remaining header bytes]
+    E --> F[Validate topic lengths and closing marker]
+    F --> G[Continue processing message]
+      </pre>
+      <p class="note">
+        The preamble read is fixed-size. The untrusted length is checked before
+        it controls the subsequent read count or buffer extent.
+      </p>
+    </section>
+
+    <section>
+      <h2>Files and validation</h2>
+      <ul>
+        <li><a href="../src/rtmessage/rtConnection.c"><code>src/rtmessage/rtConnection.c</code></a> - validates the length before reading the rest of the header.</li>
+        <li><a href="../src/rtmessage/rtMessageHeader.h"><code>src/rtmessage/rtMessageHeader.h</code></a> - declares size components and the shared size constant.</li>
+        <li><a href="../src/rtmessage/rtMessageHeader.c"><code>src/rtmessage/rtMessageHeader.c</code></a> - defines the size constant and validates decoded header contents.</li>
+      </ul>
+      <p>
+        <strong>Validation status:</strong> <code>git diff --check</code> passed.
+        A build and unit tests were not run because CMake and a C compiler were
+        unavailable in the development environment.
+      </p>
+    </section>
+  </main>
+
+  <script type="module">
+    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+    mermaid.initialize({ startOnLoad: true, securityLevel: "strict", theme: "neutral" });
+  </script>
+</body>
+</html>
