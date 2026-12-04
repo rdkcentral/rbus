@@ -23,6 +23,15 @@
 #include "rtLog.h"
 #include <string.h>
 #include <inttypes.h>
+
+#ifdef MSG_ROUNDTRIP_TIME
+uint16_t const kSizeWithoutStringsInBytes = RTMESSAGEHEADER_BASE_SIZE_BYTES
+  + RTMESSAGEHEADER_STRING_LENGTH_SIZE_BYTES + RTMESSAGEHEADER_TIMESTAMP_SIZE_BYTES;
+#else
+uint16_t const kSizeWithoutStringsInBytes =
+  RTMESSAGEHEADER_BASE_SIZE_BYTES + RTMESSAGEHEADER_STRING_LENGTH_SIZE_BYTES;
+#endif
+
 rtError
 rtMessageHeader_Init(rtMessageHeader* hdr)
 {
@@ -50,14 +59,6 @@ rtError
 rtMessageHeader_Encode(rtMessageHeader* hdr, uint8_t* buff)
 {
   uint8_t* ptr = buff;
-#ifdef MSG_ROUNDTRIP_TIME
-  static uint16_t const kSizeWithoutStringsInBytes = 72; /* 28 bytes for basic data +
-                                                             4 bytes for Marker +
-                                                            40 bytes for timestamp */
-#else
-  static uint16_t const kSizeWithoutStringsInBytes = 32; /* 28 bytes for basic data +
-                                                             4 bytes for Marker */
-#endif
   uint16_t length = kSizeWithoutStringsInBytes
     + strlen(hdr->topic)
     + strlen(hdr->reply_topic);
@@ -94,24 +95,33 @@ rtMessageHeader_Decode(rtMessageHeader* hdr, uint8_t const* buff)
     return RT_ERROR;
   rtEncoder_DecodeUInt16(&ptr, &hdr->version);
   rtEncoder_DecodeUInt16(&ptr, &hdr->header_length);
+  if(hdr->header_length < RTMESSAGEHEADER_MINIMUM_SIZE_BYTES) {
+    rtLog_Warn("RTROUTED_INVALID_LENGTH: rtMessageHeader_Decode() - header_length %u", (unsigned int)hdr->header_length);
+    return RT_ERROR;
+  }
   rtEncoder_DecodeUInt32(&ptr, &hdr->sequence_number);
   rtEncoder_DecodeUInt32(&ptr, &hdr->flags);
   rtEncoder_DecodeUInt32(&ptr, &hdr->control_data);
   rtEncoder_DecodeUInt32(&ptr, &hdr->payload_length);
 
+  size_t availableStringBytes = hdr->header_length - RTMESSAGEHEADER_MINIMUM_SIZE_BYTES;
   rtEncoder_DecodeUInt32(&ptr, &hdr->topic_length);
-  if(hdr->topic_length >= sizeof(hdr->topic)) {
+  if(hdr->topic_length >= sizeof(hdr->topic) ||
+     hdr->topic_length > availableStringBytes) {
     rtLog_Warn("RTROUTED_INVALID_LENGTH: rtMessageHeader_Decode() - topic_length %d", hdr->topic_length);
     return RT_ERROR;
   }
   rtEncoder_DecodeStr(&ptr, hdr->topic, hdr->topic_length);
+  hdr->topic[hdr->topic_length] = '\0';
 
   rtEncoder_DecodeUInt32(&ptr, &hdr->reply_topic_length);
-  if(hdr->reply_topic_length >= sizeof(hdr->reply_topic)) {
+  if(hdr->reply_topic_length >= sizeof(hdr->reply_topic) ||
+     hdr->reply_topic_length > availableStringBytes - hdr->topic_length) {
     rtLog_Warn("RTROUTED_INVALID_LENGTH: rtMessageHeader_Decode() - reply_topic_length %d", hdr->reply_topic_length);
     return RT_ERROR;
   }
   rtEncoder_DecodeStr(&ptr, hdr->reply_topic, hdr->reply_topic_length);
+  hdr->reply_topic[hdr->reply_topic_length] = '\0';
 #ifdef MSG_ROUNDTRIP_TIME
   /* The timestamp block is optional on older header formats. Use header_length
      to detect whether the 5x uint64 timestamp fields are present to avoid
@@ -152,6 +162,8 @@ rtMessageHeader_Decode(rtMessageHeader* hdr, uint8_t const* buff)
   }
 #endif
 
+  if((size_t)(ptr - buff) + sizeof(uint16_t) > hdr->header_length)
+    return RT_ERROR;
   rtEncoder_DecodeUInt16(&ptr, &marker);
   if(RTMSG_HEADER_MARKER != marker)
     return RT_ERROR;
