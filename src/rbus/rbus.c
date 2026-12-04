@@ -2568,7 +2568,14 @@ static int _method_callback_handler(rbusHandle_t handle, rbusMessage request, rb
     rbusMessage_GetInt32(request, &hasInParam);
     if (hasInParam)
     {
-        rbusObject_initFromMessage(&inParams, request);
+        rbusError_t decodeError =
+            rbusObject_initFromMessage(&inParams, request);
+
+    if (decodeError != RBUS_ERROR_SUCCESS)
+    {
+        result = decodeError;
+        goto exit;
+    }
     }
     else
     {
@@ -4765,13 +4772,11 @@ rbusError_t rbusElementInfo_get(
             RBUSLOG_DEBUG("invokeRemoteMethod %s destination=%s object=%s success", METHOD_GETPARAMETERNAMES, destinations[d], elemName);
 
             rbusMessage_GetInt32(response, &providerErr);
-            {
-                rbusError_t providerStatus = providerErr < (int)RBUS_LEGACY_ERR_SUCCESS ?
-                    (rbusError_t)providerErr : CCSPError_to_rbusError((rbusLegacyReturn_t)providerErr);
-                if(errorcode == RBUS_ERROR_SUCCESS || providerStatus != RBUS_ERROR_SUCCESS)
-                    errorcode = providerStatus;
-            }
-            if(errorcode == RBUS_ERROR_SUCCESS)
+            rbusError_t providerStatus = providerErr < (int)RBUS_LEGACY_ERR_SUCCESS ?
+            (rbusError_t)providerErr : CCSPError_to_rbusError((rbusLegacyReturn_t)providerErr);
+            if(errorcode == RBUS_ERROR_SUCCESS || providerStatus != RBUS_ERROR_SUCCESS)
+                errorcode = providerStatus;
+            if(providerStatus == RBUS_ERROR_SUCCESS)
             {
                 int startIndex = runningCount;
                 int count = 0;
@@ -6021,11 +6026,19 @@ rbusError_t rbusMethod_InvokeInternal(
     rbusMessage_GetInt32(response, &returnCode);
     legacyRetCode = (rbusLegacyReturn_t)returnCode;
 
-    rbusObject_initFromMessage(outParams, response);
-    if(legacyRetCode > RBUS_LEGACY_ERR_SUCCESS)
+    rbusError_t decodeError =
+        rbusObject_initFromMessage(outParams, response);
+
+    if(decodeError != RBUS_ERROR_SUCCESS)
     {
-        returnCode = CCSPError_to_rbusError(legacyRetCode);
+        rbusMessage_Release(response);
+        return decodeError;
     }
+
+if(legacyRetCode > RBUS_LEGACY_ERR_SUCCESS)
+{
+    returnCode = CCSPError_to_rbusError(legacyRetCode);
+}
 
     rbusMessage_Release(response);
 

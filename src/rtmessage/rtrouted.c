@@ -415,10 +415,49 @@ rtRouted_ParseConfig(char const* fname)
 static rtError
 rtRouted_ClearRoute(rtRouteEntry* route);
 
+static rtConnectedClient*
+rtRouted_FindInboxOwner(char const* inbox)
+{
+  size_t i;
+
+  if (!inbox || strstr(inbox, ".INBOX.") == NULL)
+    return NULL;
+
+  for (i = 0; i < rtVector_Size(gRoutes); i++)
+  {
+    rtRouteEntry* route = (rtRouteEntry*)rtVector_At(gRoutes, i);
+
+    if (route && route->subscription && route->subscription->client &&
+        0 == strcmp(route->expression, inbox))
+    {
+      return route->subscription->client;
+    }
+  }
+
+  return NULL;
+}
+
 static rtError
 rtRouted_AddRoute(rtRouteMessageHandler handler, char const* exp, rtSubscription* subscription)
 {
   rtError rc;
+
+  if (strstr(exp, ".INBOX."))
+  {
+    rtConnectedClient* owner = rtRouted_FindInboxOwner(exp);
+    if (owner && owner != subscription->client)
+    {
+      rtLog_Warn("Rejecting inbox route %s owned by another client", exp);
+      free(subscription);
+      return RT_ERROR_DUPLICATE_ENTRY;
+    }
+    if (owner == subscription->client)
+    {
+      free(subscription);
+      return RT_OK;
+    }
+  }
+
   rtRouteEntry* route = (rtRouteEntry *) rt_calloc(1, sizeof(rtRouteEntry));
   route->subscription = subscription;
   route->message_handler = handler;
@@ -719,6 +758,12 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
       rtLog_Warn("Rejecting request forward without bound sender inbox");
       return RT_FAIL;
     }
+    if (!rtRouted_FindInboxOwner(sender->inbox) ||
+        rtRouted_FindInboxOwner(sender->inbox) != sender)
+    {
+      rtLog_Warn("Rejecting request with non-owned sender inbox %s", sender->inbox);
+      return RT_FAIL;
+    }
     new_header.reply_topic_length = rtString_Copy(new_header.reply_topic, sender->inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
   }
   else
@@ -858,27 +903,33 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
     {
       if(1 == add_subscrption)
       {
-        for (i = 0; i < rtVector_Size(gRoutes); i++)
+        if (strstr(expression, ".INBOX."))
         {
-          rtRouteEntry* route = (rtRouteEntry *) rtVector_At(gRoutes, i);
-          if (route->subscription && (route->subscription->client == sender) && (route->subscription->id == route_id))
+          rtConnectedClient* owner = rtRouted_FindInboxOwner(expression);
+          if (owner != sender)
           {
-            rc = rtRouted_AddAlias(expression, route);
-            break;
+            rtLog_Warn("Rejecting inbox subscription %s from non-owner %s", expression, sender->ident);
+            rc = RT_ERROR_DUPLICATE_ENTRY;
           }
         }
-        if(i == rtVector_Size(gRoutes))
-        {
-          rtSubscription* subscription = (rtSubscription *) rt_calloc(1, sizeof(rtSubscription));
-          subscription->id = route_id;
-          subscription->client = sender;
-          rc = rtRouted_AddRoute(rtRouted_ForwardMessage, expression, subscription);
 
-          if(rc == RT_OK && strstr(expression, ".INBOX.") && sender->inbox[0] == '\0')
+        if(rc == RT_OK)
+        {
+          for (i = 0; i < rtVector_Size(gRoutes); i++)
           {
-            rtString_Copy(sender->inbox, expression, RTMSG_HEADER_MAX_TOPIC_LENGTH);
-            rtLog_Debug("init client inbox to %s", sender->inbox);
-            rtRouted_SendAdvisoryMessage(sender, rtAdviseClientConnect);
+            rtRouteEntry* route = (rtRouteEntry *) rtVector_At(gRoutes, i);
+            if (route->subscription && (route->subscription->client == sender) && (route->subscription->id == route_id))
+            {
+              rc = rtRouted_AddAlias(expression, route);
+              break;
+            }
+          }
+          if(i == rtVector_Size(gRoutes) && !strstr(expression, ".INBOX."))
+          {
+            rtSubscription* subscription = (rtSubscription *) rt_calloc(1, sizeof(rtSubscription));
+            subscription->id = route_id;
+            subscription->client = sender;
+            rc = rtRouted_AddRoute(rtRouted_ForwardMessage, expression, subscription);
           }
         }
       }
@@ -945,9 +996,25 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   }
 
   if (RT_OK != rtMessage_GetString(m, "inbox", &inbox) || !inbox || inbox[0] == '\0' ||
-      validate_string(inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH) != 0)
+      validate_string(inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH) != 0 ||
+      NULL == strstr(inbox, ".INBOX."))
   {
     rtLog_Warn("Bad Hello message: invalid inbox from %s", sender ? sender->ident : "unknown");
+    rtMessage_Release(m);
+    return;
+  }
+
+  rtConnectedClient* owner = rtRouted_FindInboxOwner(inbox);
+  if (owner && owner != sender)
+  {
+    rtLog_Warn("Rejecting inbox %s owned by another client", inbox);
+    rtMessage_Release(m);
+    return;
+  }
+
+  if (sender->inbox[0] != '\0' && 0 != strcmp(sender->inbox, inbox))
+  {
+    rtLog_Warn("Rejecting second inbox %s from client %s", inbox, sender->ident);
     rtMessage_Release(m);
     return;
   }
@@ -963,8 +1030,14 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   subscription->id = 0;
   subscription->client = sender;
   rc = rtRouted_AddRoute(rtRouted_ForwardMessage, inbox, subscription);
-  if (rc != RT_OK)
+  if (rc == RT_OK)
+  {
+    rtString_Copy(sender->inbox, inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+  }
+  else
+  {
     rtLog_Warn("Failed to add inbox route [%s] for [%s]: %d", inbox, sender->ident, rc);
+  }
 
   rtMessage_Release(m);
 

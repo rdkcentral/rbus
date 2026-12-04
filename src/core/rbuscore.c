@@ -1237,7 +1237,7 @@ static int subscription_handler(const char *not_used, const char * method_name, 
     if((RT_OK == rbusMessage_GetString(in, &event_name)) &&
         (RT_OK == rbusMessage_GetString(in, &request_sender)))
     {
-        if (hdr && hdr->reply_topic[0] != '\0')
+        if (hdr && (hdr->flags & rtMessageFlags_Request) && hdr->reply_topic[0] != '\0')
             sender = hdr->reply_topic;
 
         /*Extract arguments*/
@@ -1251,7 +1251,7 @@ static int subscription_handler(const char *not_used, const char * method_name, 
             RBUSCORELOG_DEBUG("Rejecting subscription request without sender metadata.");
             rbusMessage_SetInt32(*out, RBUSCORE_ERROR_INVALID_PARAM);
         }
-        else if (strcmp(request_sender, sender) != 0)
+        else if (strncmp(request_sender, sender, MAX_OBJECT_NAME_LENGTH) != 0)
         {
             RBUSCORELOG_DEBUG("Rejecting subscription request with mismatched sender identity. Header sender: %s. Request sender: %s.", sender, request_sender);
             rbusMessage_SetInt32(*out, RBUSCORE_ERROR_INVALID_PARAM);
