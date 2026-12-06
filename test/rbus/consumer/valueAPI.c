@@ -1091,6 +1091,58 @@ void testValue_ToString()
     rbusValue_Release(v);
 }
 
+void testValue_ToString_bytes_buffer()
+{
+    rbusValue_t v;
+    char* s;
+    uint8_t bytes[3] = { 0x01, 0x02, 0xAB };
+    /* capacity, expected text; hex text is "0102AB" (6 chars + NUL = 7 bytes) */
+    struct { size_t cap; const char* want; } t[] = {
+        { 0, "" }, { 1, "" }, { 2, "0" }, { 3, "01" }, { 4, "010" }, { 5, "0102" }, { 6, "0102A" }, { 7, "0102AB" }, { 64, "0102AB" }
+    };
+    size_t i;
+
+    printf("%s\n",__FUNCTION__);
+
+    rbusValue_Init(&v);
+    rbusValue_SetBytes(v, bytes, 3);
+
+    for(i = 0; i < sizeof(t)/sizeof(t[0]); i++)
+    {
+        char area[128];
+        size_t cap = t[i].cap;
+        size_t g;
+        int guardOk = 1;
+
+        memset(area, 0x7E, sizeof(area));                 /* 0x7E = guard byte */
+        s = rbusValue_ToString(v, area, cap);
+        TEST(s == area);
+        for(g = cap; g < sizeof(area); g++)               /* nothing at or past the capacity may be written */
+            if(area[g] != 0x7E)
+                guardOk = 0;
+        TEST(guardOk);
+        if(cap > 0)
+            TEST(!strcmp(area, t[i].want));               /* truncated text, NUL terminated */
+        else
+            TEST(area[0] == 0x7E);                        /* capacity 0: nothing written */
+    }
+
+    /* NULL STRING / NULL BYTES values: no crash, NULL result, with an allocated and a caller buffer */
+    {
+        char area[8];
+
+        rbusValue_SetString(v, NULL);
+        TEST(rbusValue_ToString(v, NULL, 0) == NULL);
+        TEST(rbusValue_ToString(v, area, sizeof(area)) == NULL);
+
+        rbusValue_SetBytes(v, NULL, 0);
+        TEST(rbusValue_ToString(v, NULL, 0) == NULL);
+        TEST(rbusValue_ToString(v, area, sizeof(area)) == NULL);
+    }
+
+    rbusValue_Release(v);
+}
+
 void testValue_ToDebugString()
 {
     rbusValue_t v;
@@ -1384,6 +1436,7 @@ void testValueAPI(rbusHandle_t handle, int* countPass, int* countFail)
     testValue_Copy();
     testValue_Buffer();
     testValue_ToString();
+    testValue_ToString_bytes_buffer();
     testValue_ToDebugString();
     testValue_TLV();
     testValue_Print();
