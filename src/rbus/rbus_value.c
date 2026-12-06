@@ -230,6 +230,8 @@ char* rbusValue_ToString(rbusValue_t v, char* buf, size_t buflen)
         return NULL;
     if(v->type == RBUS_NONE)
         return NULL;
+    if((v->type == RBUS_STRING || v->type == RBUS_BYTES) && v->d.bytes == NULL)
+        return NULL;
 
     if (buf)
     {
@@ -243,8 +245,9 @@ char* rbusValue_ToString(rbusValue_t v, char* buf, size_t buflen)
                 n = v->d.bytes->posWrite;
             break;
         case RBUS_BYTES:
-            if(n > v->d.bytes->posWrite + 1)
-                n = v->d.bytes->posWrite + 1;
+	    if(n > (2 * v->d.bytes->posWrite) + 1)
+                n = (2 * v->d.bytes->posWrite) + 1;
+
             break;
         default:
             break;
@@ -317,9 +320,12 @@ char* rbusValue_ToString(rbusValue_t v, char* buf, size_t buflen)
     case RBUS_BYTES:
     {
         int i = 0;
-        for (i = 0; i < v->d.bytes->posWrite; i++)
-            sprintf (&p[i * 2], "%02X", v->d.bytes->data[i]);
-        p[2 * v->d.bytes->posWrite] = 0;
+	if(n > 0)
+        {
+            for (i = 0; i < v->d.bytes->posWrite && (i * 2) < (n - 1); i++)
+                snprintf (&p[i * 2], n - (i * 2), "%02X", v->d.bytes->data[i]);
+            p[((2 * v->d.bytes->posWrite) < (n - 1)) ? (2 * v->d.bytes->posWrite) : (n - 1)] = 0;
+        }
         break;
     }
     case RBUS_BOOLEAN:
