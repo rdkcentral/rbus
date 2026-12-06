@@ -1132,12 +1132,18 @@ void testValue_ToString_bytes_buffer()
         char area[8];
 
         rbusValue_SetString(v, NULL);
-        TEST(rbusValue_ToString(v, NULL, 0) == NULL);
-        TEST(rbusValue_ToString(v, area, sizeof(area)) == NULL);
+        s = rbusValue_ToString(v, NULL, 0);
+        TEST(s == NULL);
+        free(s);
+        s = rbusValue_ToString(v, area, sizeof(area));
+        TEST(s == NULL);
 
         rbusValue_SetBytes(v, NULL, 0);
-        TEST(rbusValue_ToString(v, NULL, 0) == NULL);
-        TEST(rbusValue_ToString(v, area, sizeof(area)) == NULL);
+        s = rbusValue_ToString(v, NULL, 0);
+        TEST(s == NULL);
+        free(s);
+        s = rbusValue_ToString(v, area, sizeof(area));
+        TEST(s == NULL);
     }
 
     rbusValue_Release(v);
