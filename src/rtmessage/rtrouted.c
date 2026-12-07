@@ -884,6 +884,26 @@ static void prep_reply_header_from_request(rtMessageHeader *reply, const rtMessa
 #endif
 }
 
+static rtError
+rtRouted_SendSubscribeResponse(rtConnectedClient* sender, rtMessageHeader* hdr, rtMessage response)
+{
+  rtMessageHeader header;
+  uint8_t* buffer = NULL;
+  uint32_t size = 0;
+
+  prep_reply_header_from_request(&header, hdr);
+  rtMessage_ToByteArray(response, &buffer, &size);
+  header.payload_length = size;
+  rtMessageHeader_Encode(&header, sender->send_buffer);
+
+  struct iovec send_vec[] = {{sender->send_buffer, header.header_length}, {(void *)buffer, size}};
+  struct msghdr send_hdr = {NULL, 0, send_vec, 2, NULL, 0, 0};
+  ssize_t sent = sendmsg(sender->fd, &send_hdr, MSG_NOSIGNAL);
+  rtMessage_FreeByteArray(buffer);
+
+  return sent == -1 ? RT_FAIL : RT_OK;
+}
+
 static void
 rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t const* buff, int n)
 {
