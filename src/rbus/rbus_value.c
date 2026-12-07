@@ -677,6 +677,18 @@ void rbusValue_SetTLV(rbusValue_t v, rbusValueType_t type, uint32_t length, void
         return;
     }
 
+    if(type == RBUS_NONE)
+    {
+        if(length != 0)
+        {
+            RBUSLOG_WARN("rbusValue_SetTLV rejected RBUS_NONE with length %u", length);
+            return;
+        }
+        rbusValue_FreeInternal(v);
+        v->type = RBUS_NONE;
+        return;
+    }
+
     if(!value)
     {
         RBUSLOG_WARN("rbusValue_SetTLV rejected NULL data");
@@ -737,16 +749,6 @@ void rbusValue_SetTLV(rbusValue_t v, rbusValueType_t type, uint32_t length, void
         v->type = type;
 	memcpy(&v->d.b, value, expectedLength);
         break;
-
-    case RBUS_NONE:
-        if(length != 0)
-        {
-            RBUSLOG_WARN("rbusValue_SetTLV rejected RBUS_NONE with length %u", length);
-            return;
-        }
-        rbusValue_FreeInternal(v);
-        v->type = RBUS_NONE;
-        return;
 
     case RBUS_OBJECT:
     default:
