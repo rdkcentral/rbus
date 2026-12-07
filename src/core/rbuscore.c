@@ -452,12 +452,7 @@ static void dispatch_method_call(rbusMessage msg, const rtMessageHeader *hdr, se
     if(RT_OK != err || !method_name)
     {
         RBUSCORELOG_ERROR("Method request contains invalid or missing metadata.");
-        if(rtMessageHeader_IsRequest(hdr))
-        {
-            rbusMessage_Init(&response);
-            rbusMessage_SetInt32(response, RBUSCORE_ERROR_INVALID_PARAM);
-            rbus_sendResponse(hdr, response);
-        }
+        rbus_sendResponse(hdr, NULL);
         return;
     }
     rbus_setOpenTelemetryContext(traceParent, traceState);

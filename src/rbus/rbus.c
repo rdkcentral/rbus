@@ -411,6 +411,38 @@ static bool _parse_rbusData_to_value (char const* pBuff, rbusLegacyDataType_t le
 //*************************** SERIALIZE/DERIALIZE FUNCTIONS ***************************//
 #define DEBUG_SERIALIZER 0
 
+bool rbus_getTLVExpectedLength(rbusValueType_t type,
+                               size_t *expectedLength)
+{
+    if (!expectedLength)
+        return false;
+
+    *expectedLength = 0;
+
+    switch(type)
+    {
+        case RBUS_BOOLEAN:  *expectedLength = sizeof(bool); break;
+        case RBUS_CHAR:     *expectedLength = sizeof(char); break;
+        case RBUS_BYTE:     *expectedLength = sizeof(unsigned char); break;
+        case RBUS_INT8:     *expectedLength = sizeof(int8_t); break;
+        case RBUS_UINT8:    *expectedLength = sizeof(uint8_t); break;
+        case RBUS_INT16:    *expectedLength = sizeof(int16_t); break;
+        case RBUS_UINT16:   *expectedLength = sizeof(uint16_t); break;
+        case RBUS_INT32:    *expectedLength = sizeof(int32_t); break;
+        case RBUS_UINT32:   *expectedLength = sizeof(uint32_t); break;
+        case RBUS_INT64:    *expectedLength = sizeof(int64_t); break;
+        case RBUS_UINT64:   *expectedLength = sizeof(uint64_t); break;
+        case RBUS_SINGLE:   *expectedLength = sizeof(float); break;
+        case RBUS_DOUBLE:   *expectedLength = sizeof(double); break;
+        case RBUS_DATETIME: *expectedLength = sizeof(rbusDateTime_t); break;
+
+        default:
+            return false;
+    }
+
+    return true;
+}
+
 static bool _isValidTLV(rbusValueType_t type, uint32_t length, uint8_t const* value)
 {
     size_t expectedLength;
@@ -427,22 +459,9 @@ static bool _isValidTLV(rbusValueType_t type, uint32_t length, uint8_t const* va
             memchr(value, '\0', length) == value + length - 1;
     case RBUS_BYTES:
         return length <= INT_MAX;
-    case RBUS_BOOLEAN:  expectedLength = sizeof(bool); break;
-    case RBUS_CHAR:     expectedLength = sizeof(char); break;
-    case RBUS_BYTE:     expectedLength = sizeof(unsigned char); break;
-    case RBUS_INT8:     expectedLength = sizeof(int8_t); break;
-    case RBUS_UINT8:    expectedLength = sizeof(uint8_t); break;
-    case RBUS_INT16:    expectedLength = sizeof(int16_t); break;
-    case RBUS_UINT16:   expectedLength = sizeof(uint16_t); break;
-    case RBUS_INT32:    expectedLength = sizeof(int32_t); break;
-    case RBUS_UINT32:   expectedLength = sizeof(uint32_t); break;
-    case RBUS_INT64:    expectedLength = sizeof(int64_t); break;
-    case RBUS_UINT64:   expectedLength = sizeof(uint64_t); break;
-    case RBUS_SINGLE:   expectedLength = sizeof(float); break;
-    case RBUS_DOUBLE:   expectedLength = sizeof(double); break;
-    case RBUS_DATETIME: expectedLength = sizeof(rbusDateTime_t); break;
     default:
-        return false;
+	if (!rbus_getTLVExpectedLength(type, &expectedLength))
+            return false;
     }
     return length == expectedLength;
 }
@@ -2065,11 +2084,11 @@ static void _get_callback_handler (rbusHandle_t handle, rbusMessage request, rbu
     memset(&options, 0, sizeof(options));
     rbusMessage_GetString(request, &pCompName);
     if(rbusMessage_GetInt32(request, &paramSize) != RT_OK)
-        paramSize = 0;
+        return;
 
     RBUSLOG_DEBUG("Param Size [%d]", paramSize);
 
-    if(paramSize > 0 && sizeof(*properties) <= SIZE_MAX / (size_t)paramSize)
+    if(paramSize > 0)
     {
         /* Update the Get Handler input options */
         options.requestingComponent = pCompName;
@@ -4824,9 +4843,7 @@ rbusError_t rbusElementInfo_get(
                 int count = 0;
                 int i;
 
-                if(rbusMessage_GetInt32(response, &count) != RT_OK || count < 0 ||
-                   count > INT_MAX - runningCount ||
-                   (size_t)(runningCount + count) > SIZE_MAX / sizeof(**elemInfo))
+                if(rbusMessage_GetInt32(response, &count) != RT_OK || count < 0)
                 {
                     RBUSLOG_WARN("Element info failed: invalid element count");
                     errorcode = RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;

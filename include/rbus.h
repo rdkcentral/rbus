@@ -2065,6 +2065,17 @@ rbusError_t rbusHandle_ConfigSetMultiTimeout(rbusHandle_t handle, uint32_t timeo
  *  @return     RBus error code as defined by rbusError_t.
  */
 rbusError_t rbusHandle_ConfigSubscribeTimeout(rbusHandle_t handle, uint32_t timeout);
+
+/**
+* @brief Get the expected TLV data length for a given RBUS value type.
+*
+* @param[in]  type           RBUS value type for which the expected length is required.
+* @param[out] expectedLength Pointer to store the expected data length in bytes.
+*
+* @return true  If the expected length is successfully determined.
+* @return false If the output pointer is NULL or the RBUS type is unsupported.
+*/
+bool rbus_getTLVExpectedLength(rbusValueType_t type, size_t *expectedLength);
 /** @} */
 
 #ifdef __cplusplus
