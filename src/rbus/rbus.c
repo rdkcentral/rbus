@@ -2568,14 +2568,24 @@ static int _method_callback_handler(rbusHandle_t handle, rbusMessage request, rb
     rbusMessage_GetInt32(request, &hasInParam);
     if (hasInParam)
     {
-        rbusError_t decodeError =
-            rbusObject_initFromMessage(&inParams, request);
+        rbusError_t decodeError = rbusObject_initFromMessage(&inParams, request);
+        if (decodeError != RBUS_ERROR_SUCCESS)
+        {
+            rbusObject_t decodeOutParams = NULL;
+            rbusObject_Init(&decodeOutParams, NULL);
+            rbusValue_SetInt32(value1, decodeError);
+            rbusValue_SetString(value2, rbusError_ToString(decodeError));
+            rbusObject_SetValue(decodeOutParams, "error_code", value1);
+            rbusObject_SetValue(decodeOutParams, "error_string", value2);
 
-    if (decodeError != RBUS_ERROR_SUCCESS)
-    {
-        result = decodeError;
-        goto exit;
-    }
+            rbusMessage_Init(response);
+            rbusMessage_SetInt32(*response, decodeError);
+            rbusObject_appendToMessage(decodeOutParams, *response);
+            rbusObject_Release(decodeOutParams);
+            rbusValue_Release(value1);
+            rbusValue_Release(value2);
+            return RBUSCORE_SUCCESS;
+        }
     }
     else
     {

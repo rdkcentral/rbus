@@ -906,10 +906,22 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
         if (strstr(expression, ".INBOX."))
         {
           rtConnectedClient* owner = rtRouted_FindInboxOwner(expression);
-          if (owner != sender)
+          if (owner && owner != sender)
           {
             rtLog_Warn("Rejecting inbox subscription %s from non-owner %s", expression, sender->ident);
             rc = RT_ERROR_DUPLICATE_ENTRY;
+          }
+          else if (!owner)
+          {
+            if (sender->inbox[0] != '\0' && 0 != strcmp(sender->inbox, expression))
+            {
+              rtLog_Warn("Rejecting second inbox subscription %s from client %s", expression, sender->ident);
+              rc = RT_ERROR_DUPLICATE_ENTRY;
+            }
+            else
+            {
+              rtString_Copy(sender->inbox, expression, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+            }
           }
         }
 
@@ -918,13 +930,19 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
           for (i = 0; i < rtVector_Size(gRoutes); i++)
           {
             rtRouteEntry* route = (rtRouteEntry *) rtVector_At(gRoutes, i);
+            if (route->subscription && route->subscription->client == sender &&
+                strstr(expression, ".INBOX.") && strcmp(route->expression, expression) == 0)
+            {
+              route->subscription->id = route_id;
+              break;
+            }
             if (route->subscription && (route->subscription->client == sender) && (route->subscription->id == route_id))
             {
               rc = rtRouted_AddAlias(expression, route);
               break;
             }
           }
-          if(i == rtVector_Size(gRoutes) && !strstr(expression, ".INBOX."))
+          if(i == rtVector_Size(gRoutes))
           {
             rtSubscription* subscription = (rtSubscription *) rt_calloc(1, sizeof(rtSubscription));
             subscription->id = route_id;
@@ -1032,7 +1050,11 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   rc = rtRouted_AddRoute(rtRouted_ForwardMessage, inbox, subscription);
   if (rc == RT_OK)
   {
-    rtString_Copy(sender->inbox, inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+     if (sender->inbox[0] == '\0')
+     {
+       rtString_Copy(sender->inbox, inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+       rtRouted_SendAdvisoryMessage(sender, rtAdviseClientConnect);
+     }
   }
   else
   {
