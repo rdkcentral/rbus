@@ -225,6 +225,7 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
             else
             {
                 rbusError_t responseErr;
+                rtListItem tmp;
 
                 if(coreerr == RBUSCORE_SUCCESS)
                 {
@@ -260,15 +261,16 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
 
                 UNLOCK();
                 _subscribe_async_callback_handler(item->subscription->handle, item->subscription, responseErr, subscriptionId);
+                //store the next item, because we are removing this li item from list
                 LOCK();
                 item->subscription = NULL;
+                rtListItem_GetNext(li, &tmp); 
                 rtList_RemoveItem(gRetrier->items, li, rbusAsyncSubscribeRetrier_FreeSubscription);
+                li = tmp;
+                continue;//li is already the next item so avoid GetNext below
             }
-            /* mutexQueue was released above, so li may be stale; restart from the front */
-            rtList_GetFront(gRetrier->items, &li);
-            continue;
         }
-        rtListItem_GetNext(li, &li);
+        rtListItem_GetNext(li, &li);    
     }
     UNLOCK();
     RBUSLOG_DEBUG("%s exit", __FUNCTION__);
