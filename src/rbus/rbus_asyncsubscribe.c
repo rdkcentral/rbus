@@ -159,11 +159,10 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
 {
     rtListItem li;
     rtTime_t now;
-    rtTime_t passStart;
 
     RBUSLOG_DEBUG("%s enter", __FUNCTION__);
 
-    rtTime_Now(&passStart);
+    rtTime_Now(&now);
 
     LOCK();
     rtList_GetFront(gRetrier->items, &li);
@@ -174,7 +173,7 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
 
         rtListItem_GetData(li, (void**)&item);
 
-        if(rtTime_Compare(&item->nextRetryTime, &passStart) <= 0)
+        if(rtTime_Compare(&item->nextRetryTime, &now) <= 0)
         {
             rbusCoreError_t coreerr;
             uint32_t elapsed;
@@ -265,9 +264,7 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
                 item->subscription = NULL;
                 rtList_RemoveItem(gRetrier->items, li, rbusAsyncSubscribeRetrier_FreeSubscription);
             }
-            /* mutexQueue was released above, so li may be stale; restart from the front.
-               Items already tried were removed or have nextRetryTime > passStart, so each
-               due item is processed at most once per pass. */
+            /* mutexQueue was released above, so li may be stale; restart from the front */
             rtList_GetFront(gRetrier->items, &li);
             continue;
         }
