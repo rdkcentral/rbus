@@ -1039,7 +1039,7 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   }
 
   if (RT_OK != rtMessage_GetString(m, "inbox", &inbox) || !inbox || inbox[0] == '\0' ||
-      validate_string(inbox, RTMSG_MAX_EXPRESSION_LEN) != 0 ||
+      validate_string(inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH) != 0 ||
       NULL == strstr(inbox, ".INBOX."))
   {
     rtLog_Warn("Bad Hello message: invalid inbox from %s", sender ? sender->ident : "unknown");
