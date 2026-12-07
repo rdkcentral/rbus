@@ -499,8 +499,6 @@ void show_menu(const char* command)
             printf ("\r\n");
             printf ("Commands:\r\n");
         }
-        printf ("\t\e[1mopen\e[0mdirect \e[4mpath\e[0m\r\n");
-        printf ("\t\e[1mclose\e[0mdirect \e[4mpath\e[0m\r\n");
         printf ("\t\e[1mget\e[0mvalues \e[4mpath\e[0m [\e[4mpath\e[0m \e[4m...\e[0m]\r\n");
         printf ("\t\e[1mset\e[0mvalues \e[4mparameter\e[0m \e[4mtype\e[0m \e[4mvalue\e[0m [[\e[4mparameter\e[0m \e[4mtype\e[0m \e[4mvalue\e[0m] \e[4m...\e[0m] [commit]\r\n");
         printf ("\t\e[1msetc\e[0mommit \e[4mcomponents\e[0m  [sessionid]\r\n");
@@ -2521,6 +2519,8 @@ static int construct_input_into_cmds(char* buff, int* pargc, char** argv)
     int len = (int)strlen(buff);
     int i, j, quote;
     int argc = 0;
+    if(argv == NULL)
+        return 1;
     argv[argc++] = "rbuscli";
     runSteps = __LINE__;
     for(i = 0; i < len; ++i)
@@ -2530,6 +2530,17 @@ static int construct_input_into_cmds(char* buff, int* pargc, char** argv)
             ++i;
         if(i == len)
             break;
+        /* keep the last slot NULL; handlers rely on argv[argc] == NULL */
+        if(argc >= RBUS_CLI_MAX_CMD_ARG - 1)
+        {
+            while(argc > 1)
+            {
+                --argc;
+                free(argv[argc]);
+                argv[argc] = NULL;
+            }
+            return 1;
+        }
         if(buff[i] == '\'')
             quote = 1;
         else if(buff[i] == '"')
@@ -2552,11 +2563,8 @@ static int construct_input_into_cmds(char* buff, int* pargc, char** argv)
             argc = 0;
             return 1;
         }
-        if(argv)
-        {
-            buff[i] = 0;
-            argv[argc] = strdup(buff+j);
-        }
+        buff[i] = 0;
+        argv[argc] = strdup(buff+j);
         argc++;
     }
     *pargc = argc;
