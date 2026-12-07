@@ -427,10 +427,17 @@ rtRouted_FindInboxOwner(char const* inbox)
   {
     rtRouteEntry* route = (rtRouteEntry*)rtVector_At(gRoutes, i);
 
-    if (route && route->subscription && route->subscription->client &&
-        0 == strcmp(route->expression, inbox))
+    if (route && route->subscription && route->subscription->client)
     {
-      return route->subscription->client;
+      size_t route_len = strlen(route->expression);
+      size_t inbox_len = strlen(inbox);
+      if (route_len && route->expression[route_len - 1] == '.')
+        --route_len;
+      if (inbox_len && inbox[inbox_len - 1] == '.')
+        --inbox_len;
+      if (route_len == inbox_len &&
+          strncmp(route->expression, inbox, inbox_len) == 0)
+        return route->subscription->client;
     }
   }
 
