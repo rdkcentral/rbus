@@ -998,9 +998,7 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
   {
     rtMessage_Create(&response);
     rtMessage_SetInt32(response, "result", rc);
-    rtMessageHeader new_header;
-    prep_reply_header_from_request(&new_header, hdr);
-    if(RT_OK != rtRouted_SendMessage(&new_header, response, NULL))
+    if(RT_OK != rtRouted_SendSubscribeResponse(sender, hdr, response))
       rtLog_Info("%s() Response couldn't be sent.", __func__);
     rtMessage_Release(response);
   }
