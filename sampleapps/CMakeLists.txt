@@ -114,6 +114,14 @@ add_executable(rbusDmlBlockingConsumer consumer/rbusDmlBlockingConsumer.c)
 add_dependencies(rbusDmlBlockingConsumer rbus)
 target_link_libraries(rbusDmlBlockingConsumer rbus)
 
+add_executable(rbusAsyncSubscribeProvider provider/rbusAsyncSubscribeProvider.c)
+add_dependencies(rbusAsyncSubscribeProvider rbus)
+target_link_libraries(rbusAsyncSubscribeProvider rbus)
+
+add_executable(rbusAsyncSubscribeConsumer consumer/rbusAsyncSubscribeConsumer.c)
+add_dependencies(rbusAsyncSubscribeConsumer rbus)
+target_link_libraries(rbusAsyncSubscribeConsumer rbus)
+
 install (TARGETS
     rbusSampleProvider
     rbusSampleConsumer
@@ -136,6 +144,8 @@ install (TARGETS
     rbusRawDataProvider
     rbusBlockingConsumer
     rbusBlockingProvider
+    rbusAsyncSubscribeProvider
+    rbusAsyncSubscribeConsumer
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 endif (BUILD_RBUS_SAMPLE_APPS)
