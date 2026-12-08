@@ -50,6 +50,7 @@ typedef struct AsyncSubscribeRetrier_t
 {
     rtList items;
     pthread_cond_t condItemAdded;
+    pthread_cond_t condItemDone;
     pthread_mutex_t mutexQueue;
     int isRunning;
     pthread_t threadId;
@@ -62,6 +63,8 @@ typedef struct AsyncSubscription_t
     int nextWaitTime;
     rtTime_t startTime;
     rtTime_t nextRetryTime;
+    int inFlight;  /* worker is using this item while mutexQueue is released */
+    int cancelled; /* removed while in flight; the worker frees it */
 } AsyncSubscription_t;
 
 static AsyncSubscribeRetrier_t* gRetrier = NULL;
@@ -80,7 +83,7 @@ static void rbusAsyncSubscribeRetrier_FreeSubscription(void *pitem)
 static int rbusAsyncSubscribeRetrier_CompareHandle(const void *pitem, const void *phandle)
 {
     AsyncSubscription_t* item = (AsyncSubscription_t*)pitem;
-    if((!item)||(!phandle))
+    if((!item)||(!phandle)||item->inFlight||(!item->subscription))
         return 1;
     if(item->subscription->handle == phandle)
         return 0;
@@ -92,7 +95,7 @@ static int rbusAsyncSubscribeRetrier_CompareSubscription(const void *pitem, cons
 {
     AsyncSubscription_t* item = (AsyncSubscription_t*)pitem;
     rbusEventSubscription_t* sub = (rbusEventSubscription_t*)psub;
-    if((!item)||(!sub))
+    if((!item)||(!sub)||item->cancelled)
         return 1;
 
     if (item->subscription && (item->subscription->handle == sub->handle) &&
@@ -170,6 +173,7 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
     while(li)
     {
         AsyncSubscription_t* item = NULL;
+        rtListItem tmp;
 
         rtListItem_GetData(li, (void**)&item);
 
@@ -184,10 +188,32 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
 
             RBUSLOG_INFO("%s subscribing", item->subscription->eventName);
 
+            item->inFlight = 1;
             UNLOCK();
             coreerr = rbus_subscribeToEventTimeout(NULL, item->subscription->eventName,
                         _event_callback_handler, item->payload, item->subscription, &providerError, 0, false, &response, false);
             LOCK();
+
+            if(item->cancelled)
+            {
+                /* removed by another thread while unlocked; li and item are still valid
+                   because inFlight prevented them from being freed */
+                RBUSLOG_INFO("%s async subscription cancelled", item->subscription->eventName);
+                if(response)
+                    rbusMessage_Release(response);
+                if(coreerr == RBUSCORE_SUCCESS)
+                {
+                    UNLOCK();
+                    rbus_unsubscribeFromEvent(NULL, item->subscription->eventName, item->payload, false);
+                    LOCK();
+                }
+                item->inFlight = 0;
+                ERROR_CHECK(pthread_cond_broadcast(&gRetrier->condItemDone));
+                rtListItem_GetNext(li, &tmp);
+                rtList_RemoveItem(gRetrier->items, li, rbusAsyncSubscribeRetrier_FreeSubscription);
+                li = tmp;
+                continue;
+            }
 
             rtTime_Now(&now);
 
@@ -221,11 +247,11 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
                     item->subscription->eventName, 
                     rtTime_Elapsed(&now, &item->nextRetryTime), 
                     rbusHandle_FetchSubscribeTimeout(item->subscription->handle)- elapsed );
+                item->inFlight = 0;
             }
             else
             {
                 rbusError_t responseErr;
-                rtListItem tmp;
 
                 if(coreerr == RBUSCORE_SUCCESS)
                 {
@@ -264,6 +290,8 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
                 //store the next item, because we are removing this li item from list
                 LOCK();
                 item->subscription = NULL;
+                item->inFlight = 0;
+                ERROR_CHECK(pthread_cond_broadcast(&gRetrier->condItemDone));
                 rtListItem_GetNext(li, &tmp); 
                 rtList_RemoveItem(gRetrier->items, li, rbusAsyncSubscribeRetrier_FreeSubscription);
                 li = tmp;
@@ -336,6 +364,7 @@ static void rbusAsyncSubscribeRetrier_Create()
     ERROR_CHECK(pthread_condattr_init(&cattrib));
     ERROR_CHECK(pthread_condattr_setclock(&cattrib, CLOCK_MONOTONIC));
     ERROR_CHECK(pthread_cond_init(&gRetrier->condItemAdded, &cattrib));
+    ERROR_CHECK(pthread_cond_init(&gRetrier->condItemDone, &cattrib));
     ERROR_CHECK(pthread_condattr_destroy(&cattrib));
 
     ERROR_CHECK(pthread_create(&gRetrier->threadId, NULL, AsyncSubscribeRetrier_threadFunc, NULL));
@@ -357,6 +386,7 @@ static void rbusAsyncSubscribeRetrier_Destroy()
 
     ERROR_CHECK(pthread_mutex_destroy(&gRetrier->mutexQueue));
     ERROR_CHECK(pthread_cond_destroy(&gRetrier->condItemAdded));
+    ERROR_CHECK(pthread_cond_destroy(&gRetrier->condItemDone));
     rtList_Destroy(gRetrier->items, rbusAsyncSubscribeRetrier_FreeSubscription);
 
     free(gRetrier);
@@ -383,6 +413,8 @@ void rbusAsyncSubscribe_AddSubscription(rbusEventSubscription_t* subscription, r
     item->subscription = subscription;
     item->payload = payload;
     item->nextWaitTime = 0;
+    item->inFlight = 0;
+    item->cancelled = 0;
 
     rtTime_Now(&item->startTime);
     item->nextRetryTime = item->startTime; /*set to now also so we do our first sub immediately*/
@@ -400,15 +432,20 @@ void rbusAsyncSubscribe_AddSubscription(rbusEventSubscription_t* subscription, r
 
 bool rbusAsyncSubscribe_RemoveSubscription(rbusEventSubscription_t* subscription)
 {
-    rtError err = RT_OK;
+    AsyncSubscription_t* item;
     bool sub_removed = false;
     if(!gRetrier || subscription == NULL)
         return false;
     LOCK();
-    err = rtList_RemoveItemByCompare(gRetrier->items, subscription,
-        rbusAsyncSubscribeRetrier_CompareSubscription, rbusAsyncSubscribeRetrier_FreeSubscription);
-    if(err == RT_OK)
+    item = rtList_Find(gRetrier->items, subscription, rbusAsyncSubscribeRetrier_CompareSubscription);
+    if(item)
+    {
+        if(item->inFlight)
+            item->cancelled = 1;/*the worker frees it when it is done with it*/
+        else
+            rtList_RemoveItemWithData(gRetrier->items, item, rbusAsyncSubscribeRetrier_FreeSubscription);
         sub_removed = true;
+    }
     UNLOCK();
     return sub_removed;
 }
@@ -448,6 +485,32 @@ void rbusAsyncSubscribe_CloseHandle(rbusHandle_t handle)
     LOCK();
 
     rtList_GetSize(gRetrier->items, &size1);
+
+    /* the worker may be using one of this handle's items while mutexQueue is released;
+       cancel it and wait until the worker is done, so the handle is not used after
+       rbus_close frees it. Don't wait when called from the worker itself (rbus_close
+       inside the async subscribe callback), as that would never return. */
+    for(;;)
+    {
+        rtListItem li;
+        int busy = 0;
+        rtList_GetFront(gRetrier->items, &li);
+        while(li)
+        {
+            AsyncSubscription_t* item = NULL;
+            rtListItem_GetData(li, (void**)&item);
+            if(item && item->inFlight && item->subscription && item->subscription->handle == handle)
+            {
+                item->cancelled = 1;
+                if(!pthread_equal(pthread_self(), gRetrier->threadId))
+                    busy = 1;
+            }
+            rtListItem_GetNext(li, &li);
+        }
+        if(!busy)
+            break;
+        ERROR_CHECK(pthread_cond_wait(&gRetrier->condItemDone, &gRetrier->mutexQueue));
+    }
 
     //remove all items with this handle
     rtList_RemoveItemByCompare(gRetrier->items, handle, 
