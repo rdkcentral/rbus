@@ -220,15 +220,21 @@ static void asubAsyncHandler(rbusHandle_t handle, rbusEventSubscription_t* subsc
     }
 }
 
-static rbusHandle_t asubOpen(asubCallbackAction action)
+static void asubReset(asubCallbackAction action)
 {
-    rbusHandle_t handle = NULL;
-    char name[64];
+    pthread_mutex_lock(&gAsubLock);
     gAsubCallbacks = gAsubEventCount = 0;
     gAsubUnsubRc = -1;
     gAsubLastError = RBUS_ERROR_SUCCESS;
     gAsubAction = action;
-    gAsubFailures = 0;
+    pthread_mutex_unlock(&gAsubLock);
+}
+
+static rbusHandle_t asubOpen(asubCallbackAction action)
+{
+    rbusHandle_t handle = NULL;
+    char name[64];
+    asubReset(action);
     snprintf(name, sizeof(name), "AsyncSubGtestConsumer%d", getpid());
     if(rbus_open(&handle, name) != RBUS_ERROR_SUCCESS)
     {
@@ -243,6 +249,33 @@ static void asubWaitCallbacks(int count, int seconds)
     int i;
     for(i = 0; i < seconds * 10 && asubGet(&gAsubCallbacks) < count; i++)
         usleep(100 * 1000);
+}
+
+/* number of threads in this process */
+static int asubThreadCount(void)
+{
+    char line[128];
+    int threads = -1;
+    FILE* f = fopen("/proc/self/status", "r");
+    if(!f)
+        return -1;
+    while(fgets(line, sizeof(line), f))
+        if(sscanf(line, "Threads: %d", &threads) == 1)
+            break;
+    fclose(f);
+    return threads;
+}
+
+/* waits up to 'seconds' for the thread count to drop to 'expected' */
+static int asubWaitThreadCount(int expected, int seconds)
+{
+    int i, n = asubThreadCount();
+    for(i = 0; i < seconds * 10 && n != expected; i++)
+    {
+        usleep(100 * 1000);
+        n = asubThreadCount();
+    }
+    return n;
 }
 
 static int asubUnsubscribeWhilePending(void)
@@ -315,11 +348,61 @@ static int asubCloseWhileInFlight(void)
 
 static int asubCloseFromCallback(void)
 {
+    int baseThreads = asubThreadCount();
     rbusHandle_t h = asubOpen(ASUB_CB_CLOSE);
+    int threads;
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT2, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
-    sleep(2);
     ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+
+    /* the last handle was closed from the callback: the retrier thread must exit by itself */
+    threads = asubWaitThreadCount(baseThreads, 5);
+    if(threads != baseThreads)
+        printf("asubConsumer: %d threads after close, expected %d\n", threads, baseThreads);
+    ASUB_CHECK(threads == baseThreads);
+
+    /* and async subscribe must still work afterwards */
+    h = asubOpen(ASUB_CB_NONE);
+    ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
+    asubWaitCallbacks(1, 5);
+    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+    ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
+    rbus_close(h);
+    return gAsubFailures;
+}
+
+#define ASUB_CONCURRENT_HANDLES 4
+
+static void* asubCloseThread(void* handle)
+{
+    rbus_close((rbusHandle_t)handle);
+    return NULL;
+}
+
+static int asubConcurrentClose(void)
+{
+    int round, i;
+    for(round = 0; round < 5; round++)
+    {
+        rbusHandle_t handles[ASUB_CONCURRENT_HANDLES];
+        pthread_t threads[ASUB_CONCURRENT_HANDLES];
+        char name[64];
+
+        asubReset(ASUB_CB_NONE);
+        for(i = 0; i < ASUB_CONCURRENT_HANDLES; i++)
+        {
+            snprintf(name, sizeof(name), "AsyncSubGtestConcurrent%d_%d", getpid(), i);
+            ASUB_CHECK(rbus_open(&handles[i], name) == RBUS_ERROR_SUCCESS);
+            ASUB_CHECK(rbusEvent_SubscribeAsync(handles[i], ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
+        }
+        /* odd rounds close after the subscriptions completed (empty queue), even rounds while pending */
+        if(round % 2)
+            asubWaitCallbacks(ASUB_CONCURRENT_HANDLES, 10);
+        for(i = 0; i < ASUB_CONCURRENT_HANDLES; i++)
+            ASUB_CHECK(pthread_create(&threads[i], NULL, asubCloseThread, handles[i]) == 0);
+        for(i = 0; i < ASUB_CONCURRENT_HANDLES; i++)
+            ASUB_CHECK(pthread_join(threads[i], NULL) == 0);
+    }
     return gAsubFailures;
 }
 
@@ -411,6 +494,11 @@ TEST(rbusAsyncSubscribeLifetimeTest, closeWhileRequestInFlight)
 TEST(rbusAsyncSubscribeLifetimeTest, closeFromSuccessCallback)
 {
     asubRunTest(asubCloseFromCallback);
+}
+
+TEST(rbusAsyncSubscribeLifetimeTest, concurrentCloseOfDifferentHandles)
+{
+    asubRunTest(asubConcurrentClose);
 }
 
 TEST(rbusAsyncSubscribeLifetimeTest, closeWhileCallbackCallsRbusOpen)
