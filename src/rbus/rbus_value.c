@@ -31,7 +31,6 @@
 #include <math.h>
 #include <inttypes.h>
 #include <float.h>
-#include <rbus.h>
 #include <rtRetainable.h>
 #include <limits.h>
 #include <rtMemory.h>
@@ -665,6 +664,38 @@ uint32_t rbusValue_GetL(rbusValue_t v)
     case RBUS_BYTES:        return v->d.bytes->posWrite;
     default:                return 0;
     }
+}
+
+bool rbus_getTLVExpectedLength(rbusValueType_t type,
+                               size_t *expectedLength)
+{
+    if (!expectedLength)
+        return false;
+
+    *expectedLength = 0;
+
+    switch(type)
+    {
+        case RBUS_BOOLEAN:  *expectedLength = sizeof(bool); break;
+        case RBUS_CHAR:     *expectedLength = sizeof(char); break;
+        case RBUS_BYTE:     *expectedLength = sizeof(unsigned char); break;
+        case RBUS_INT8:     *expectedLength = sizeof(int8_t); break;
+        case RBUS_UINT8:    *expectedLength = sizeof(uint8_t); break;
+        case RBUS_INT16:    *expectedLength = sizeof(int16_t); break;
+        case RBUS_UINT16:   *expectedLength = sizeof(uint16_t); break;
+        case RBUS_INT32:    *expectedLength = sizeof(int32_t); break;
+        case RBUS_UINT32:   *expectedLength = sizeof(uint32_t); break;
+        case RBUS_INT64:    *expectedLength = sizeof(int64_t); break;
+        case RBUS_UINT64:   *expectedLength = sizeof(uint64_t); break;
+        case RBUS_SINGLE:   *expectedLength = sizeof(float); break;
+        case RBUS_DOUBLE:   *expectedLength = sizeof(double); break;
+        case RBUS_DATETIME: *expectedLength = sizeof(rbusDateTime_t); break;
+
+        default:
+            return false;
+    }
+
+    return true;
 }
 
 void rbusValue_SetTLV(rbusValue_t v, rbusValueType_t type, uint32_t length, void const* value)
