@@ -1286,13 +1286,27 @@ static void unregisterTableRow (rbusHandle_t handle, elementNode* rowInstElem)
 void _subscribe_async_callback_handler(rbusHandle_t handle, rbusEventSubscription_t* subscription, rbusError_t error, uint32_t subscriptionId)
 {
     struct _rbusHandle* handleInfo = (struct _rbusHandle*)handle;
+    rbusSubscribeAsyncRespHandler_t asyncHandler;
 
-    if(subscription)
+    if(!subscription)
     {
-        subscription->asyncHandler(subscription->handle, subscription, error);
-        if(error == RBUS_ERROR_SUCCESS)
+        RBUSLOG_ERROR("Null subscription pointer in _subscribe_async_callback_handler");
+        return;
+    }
+    asyncHandler = subscription->asyncHandler;
+
+    /* The user callback is called last, so the handle is not used after it returns
+       (the callback may call rbus_close). If the subscription was cancelled meanwhile,
+       the retry queue still owns it and cleans it up. */
+    if(error == RBUS_ERROR_SUCCESS)
+    {
+        bool detached;
+        /* register before calling user code, so an unsubscribe made from the callback
+           finds it in eventSubs; detach under the same lock so there is no gap */
+        HANDLE_EVENTSUBS_MUTEX_LOCK(handle);
+        detached = rbusAsyncSubscribe_DetachSubscription(subscription);
+        if(detached)
         {
-            HANDLE_EVENTSUBS_MUTEX_LOCK(handle);
             rbusEventSubscriptionInternal_t* subInternal = NULL;
             if ((subInternal = rbusEventSubscription_find(handleInfo->eventSubs, subscription->eventName,
                             subscription->filter, subscription->interval, subscription->duration, false)) != NULL)
@@ -1305,16 +1319,15 @@ void _subscribe_async_callback_handler(rbusHandle_t handle, rbusEventSubscriptio
             subInternal->subscriptionId = subscriptionId;
             subInternal->rawData = false;
             rtVector_PushBack(handleInfo->eventSubs, subInternal);
-            HANDLE_EVENTSUBS_MUTEX_UNLOCK(handle);
         }
-        else
-        {
-            rbusEventSubscription_free(subscription);
-        }
+        HANDLE_EVENTSUBS_MUTEX_UNLOCK(handle);
+        if(detached)
+            asyncHandler(handle, subscription, error);
     }
-    else
+    else if(rbusAsyncSubscribe_DetachSubscription(subscription))
     {
-        RBUSLOG_ERROR("Null subscription pointer in _subscribe_async_callback_handler");
+        asyncHandler(handle, subscription, error);
+        rbusEventSubscription_free(subscription);
     }
 }
 
@@ -2918,6 +2931,10 @@ rbusError_t rbus_close(rbusHandle_t handle)
 
     RBUSLOG_INFO("rbus close for (%s)", handleInfo->componentName);
 
+    /* drain the async subscribe retrier first, before taking gMutex or the handle locks,
+       because it may wait for an in-flight async callback that calls rbus APIs */
+    rbusAsyncSubscribe_CloseHandle(handle);
+
     LockMutex();
     char filename[RTMSG_HEADER_MAX_TOPIC_LENGTH];
     snprintf(filename, RTMSG_HEADER_MAX_TOPIC_LENGTH-1, "%s%d_%d", "/tmp/.rbus/", getpid(), handleInfo->componentId);
@@ -2969,8 +2986,6 @@ rbusError_t rbus_close(rbusHandle_t handle)
     }
 
     rbusValueChange_CloseHandle(handle);//called before freeElementNode below
-
-    rbusAsyncSubscribe_CloseHandle(handle);
 
     if(handleInfo->elementRoot)
     {

@@ -58,6 +58,7 @@ typedef struct AsyncSubscribeRetrier_t
 
 typedef struct AsyncSubscription_t
 {
+    rbusHandle_t handle;   /* kept separately so it can be read after the subscription is handed off */
     rbusEventSubscription_t* subscription;
     rbusMessage payload;
     int nextWaitTime;
@@ -83,9 +84,9 @@ static void rbusAsyncSubscribeRetrier_FreeSubscription(void *pitem)
 static int rbusAsyncSubscribeRetrier_CompareHandle(const void *pitem, const void *phandle)
 {
     AsyncSubscription_t* item = (AsyncSubscription_t*)pitem;
-    if((!item)||(!phandle)||item->inFlight||(!item->subscription))
+    if((!item)||(!phandle)||item->inFlight)
         return 1;
-    if(item->subscription->handle == phandle)
+    if(item->handle == phandle)
         return 0;
     else
         return 1;
@@ -158,6 +159,26 @@ static int rbusAsyncSubscribeRetrier_DetermineNextSendTime(rtTime_t* nextSendTim
     return 0;//meaning there's nothing past due currently
 }
 
+/* Called with mutexQueue held when the worker is done with an in-flight item.
+   item->subscription is still set only if the subscription was cancelled, so undo it
+   on the provider if the provider had accepted it. Removes the item and advances li. */
+static void rbusAsyncSubscribeRetrier_FinishItem(rtListItem* li, AsyncSubscription_t* item, bool providerSubscribed)
+{
+    rtListItem next;
+
+    if(item->subscription && providerSubscribed)
+    {
+        UNLOCK();
+        rbus_unsubscribeFromEvent(NULL, item->subscription->eventName, item->payload, false);
+        LOCK();
+    }
+    item->inFlight = 0;
+    ERROR_CHECK(pthread_cond_broadcast(&gRetrier->condItemDone));
+    rtListItem_GetNext(*li, &next);
+    rtList_RemoveItem(gRetrier->items, *li, rbusAsyncSubscribeRetrier_FreeSubscription);
+    *li = next;
+}
+
 static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
 {
     rtListItem li;
@@ -173,7 +194,6 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
     while(li)
     {
         AsyncSubscription_t* item = NULL;
-        rtListItem tmp;
 
         rtListItem_GetData(li, (void**)&item);
 
@@ -201,17 +221,7 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
                 RBUSLOG_INFO("%s async subscription cancelled", item->subscription->eventName);
                 if(response)
                     rbusMessage_Release(response);
-                if(coreerr == RBUSCORE_SUCCESS)
-                {
-                    UNLOCK();
-                    rbus_unsubscribeFromEvent(NULL, item->subscription->eventName, item->payload, false);
-                    LOCK();
-                }
-                item->inFlight = 0;
-                ERROR_CHECK(pthread_cond_broadcast(&gRetrier->condItemDone));
-                rtListItem_GetNext(li, &tmp);
-                rtList_RemoveItem(gRetrier->items, li, rbusAsyncSubscribeRetrier_FreeSubscription);
-                li = tmp;
+                rbusAsyncSubscribeRetrier_FinishItem(&li, item, coreerr == RBUSCORE_SUCCESS);
                 continue;
             }
 
@@ -285,16 +295,15 @@ static void rbusAsyncSubscribeRetrier_SendSubscriptionRequests()
                         rbusMessage_Release(response);
                 }
 
-                UNLOCK();
-                _subscribe_async_callback_handler(item->subscription->handle, item->subscription, responseErr, subscriptionId);
-                //store the next item, because we are removing this li item from list
-                LOCK();
-                item->subscription = NULL;
-                item->inFlight = 0;
-                ERROR_CHECK(pthread_cond_broadcast(&gRetrier->condItemDone));
-                rtListItem_GetNext(li, &tmp); 
-                rtList_RemoveItem(gRetrier->items, li, rbusAsyncSubscribeRetrier_FreeSubscription);
-                li = tmp;
+                {
+                    rbusEventSubscription_t* subscription = item->subscription;
+                    UNLOCK();
+                    /* takes ownership of the subscription through rbusAsyncSubscribe_DetachSubscription,
+                       unless it was cancelled meanwhile */
+                    _subscribe_async_callback_handler(item->handle, subscription, responseErr, subscriptionId);
+                    LOCK();
+                }
+                rbusAsyncSubscribeRetrier_FinishItem(&li, item, coreerr == RBUSCORE_SUCCESS);
                 continue;//li is already the next item so avoid GetNext below
             }
         }
@@ -410,6 +419,7 @@ void rbusAsyncSubscribe_AddSubscription(rbusEventSubscription_t* subscription, r
 
     rbusMessage_Retain(payload);
 
+    item->handle = subscription->handle;
     item->subscription = subscription;
     item->payload = payload;
     item->nextWaitTime = 0;
@@ -450,6 +460,29 @@ bool rbusAsyncSubscribe_RemoveSubscription(rbusEventSubscription_t* subscription
     return sub_removed;
 }
 
+static int rbusAsyncSubscribeRetrier_ComparePointer(const void *pitem, const void *psub)
+{
+    AsyncSubscription_t* item = (AsyncSubscription_t*)pitem;
+    return (item && item->subscription == psub) ? 0 : 1;
+}
+
+bool rbusAsyncSubscribe_DetachSubscription(rbusEventSubscription_t* subscription)
+{
+    AsyncSubscription_t* item;
+    bool detached = false;
+    if(!gRetrier || subscription == NULL)
+        return false;
+    LOCK();
+    item = rtList_Find(gRetrier->items, subscription, rbusAsyncSubscribeRetrier_ComparePointer);
+    if(item && !item->cancelled)
+    {
+        item->subscription = NULL;/*ownership passes to the caller*/
+        detached = true;
+    }
+    UNLOCK();
+    return detached;
+}
+
 bool rbusAsyncSubscribe_GetSubscription(rbusHandle_t handle, char const* eventName, rbusFilter_t filter)
 {
     rbusEventSubscription_t sub = {0};
@@ -488,8 +521,10 @@ void rbusAsyncSubscribe_CloseHandle(rbusHandle_t handle)
 
     /* the worker may be using one of this handle's items while mutexQueue is released;
        cancel it and wait until the worker is done, so the handle is not used after
-       rbus_close frees it. Don't wait when called from the worker itself (rbus_close
-       inside the async subscribe callback), as that would never return. */
+       rbus_close frees it. rbus_close calls this before taking any other lock, so the
+       callback can still call rbus APIs. Don't wait when called from the worker itself
+       (rbus_close inside the async subscribe callback), as that would never return; the
+       worker does not use the handle after the callback. */
     for(;;)
     {
         rtListItem li;
@@ -499,7 +534,7 @@ void rbusAsyncSubscribe_CloseHandle(rbusHandle_t handle)
         {
             AsyncSubscription_t* item = NULL;
             rtListItem_GetData(li, (void**)&item);
-            if(item && item->inFlight && item->subscription && item->subscription->handle == handle)
+            if(item && item->inFlight && item->handle == handle)
             {
                 item->cancelled = 1;
                 if(!pthread_equal(pthread_self(), gRetrier->threadId))
@@ -513,8 +548,9 @@ void rbusAsyncSubscribe_CloseHandle(rbusHandle_t handle)
     }
 
     //remove all items with this handle
-    rtList_RemoveItemByCompare(gRetrier->items, handle, 
-                             rbusAsyncSubscribeRetrier_CompareHandle, rbusAsyncSubscribeRetrier_FreeSubscription);
+    while(rtList_RemoveItemByCompare(gRetrier->items, handle,
+                             rbusAsyncSubscribeRetrier_CompareHandle, rbusAsyncSubscribeRetrier_FreeSubscription) == RT_OK)
+        ;
 
     //if list is empty, we can destruct
     rtList_GetSize(gRetrier->items, &size);
