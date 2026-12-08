@@ -158,7 +158,9 @@ int main(int argc, char *argv[])
                 event.name = gEventNames[i];
                 event.data = data;
                 event.type = RBUS_EVENT_GENERAL;
-                rbusEvent_Publish(handle, &event);
+                rc = rbusEvent_Publish(handle, &event);
+                if(rc != RBUS_ERROR_SUCCESS)
+                    printf("provider: rbusEvent_Publish %s failed: %d\n", gEventNames[i], rc);
 
                 rbusValue_Release(value);
                 rbusObject_Release(data);
@@ -173,7 +175,9 @@ int main(int argc, char *argv[])
     printf("\n");
     pthread_mutex_unlock(&gLock);
 
-    rbus_unregDataElements(handle, NUM_EVENTS, dataElements);
+    rc = rbus_unregDataElements(handle, NUM_EVENTS, dataElements);
+    if(rc != RBUS_ERROR_SUCCESS)
+        printf("provider: rbus_unregDataElements failed: %d\n", rc);
     rbus_close(handle);
     printf("provider: exit\n");
     return 0;

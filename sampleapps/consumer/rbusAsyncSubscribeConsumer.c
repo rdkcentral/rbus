@@ -66,6 +66,7 @@ typedef struct
 
 static TestState gState;
 static int gPassed, gFailed;
+static int gApiErrors;   /* unexpected API failures in the current test */
 static char const* gCurrentTest = "";
 static char detail[256];
 
@@ -86,6 +87,8 @@ static rbusError_t getLastError(void) { rbusError_t v; pthread_mutex_lock(&gStat
 
 static void result(int ok, char const* detail)
 {
+    if(gApiErrors)
+        ok = 0;
     printf("[%s] %s: %s\n", ok ? "PASS" : "FAIL", gCurrentTest, detail);
     if(ok) gPassed++; else gFailed++;
 }
@@ -100,6 +103,7 @@ static void watchdog(int sig)
 static void startTest(char const* name)
 {
     gCurrentTest = name;
+    gApiErrors = 0;
     printf("\n=== %s ===\n", name);
     alarm(WATCHDOG_SECONDS);
 }
@@ -183,13 +187,23 @@ static int unsubscribeEx(rbusHandle_t handle, char const* eventName)
     return rbusEvent_UnsubscribeEx(handle, &sub, 1);
 }
 
+static void subscribeAsync(rbusHandle_t handle, char const* eventName)
+{
+    int rc = rbusEvent_SubscribeAsync(handle, eventName, eventHandler, asyncHandler, NULL, 0);
+    if(rc != RBUS_ERROR_SUCCESS)
+    {
+        printf("consumer: rbusEvent_SubscribeAsync %s failed: %d\n", eventName, rc);
+        gApiErrors++;
+    }
+}
+
 /* 1. normal flow: success callback, events delivered, unsubscribe */
 static void test_basic(void)
 {
     rbusHandle_t h = openHandle("AsyncSubConsumer1");
     startTest("1 basic async subscribe");
     resetState(CB_NONE);
-    rbusEvent_SubscribeAsync(h, EVENT1, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, EVENT1);
     if(waitForCallbacks(1, 5) && getLastError() == RBUS_ERROR_SUCCESS)
     {
         sleep(3);
@@ -208,7 +222,7 @@ static void test_unsubscribe_pending(void)
     int rc;
     startTest("2 unsubscribe while pending (no provider)");
     resetState(CB_NONE);
-    rbusEvent_SubscribeAsync(h, NO_PROVIDER, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, NO_PROVIDER);
     sleep(2);
     rc = unsubscribeEx(h, NO_PROVIDER);
     sleep(2);
@@ -224,7 +238,7 @@ static void test_unsubscribe_in_flight(void)
     int rc, rc2;
     startTest("3 unsubscribe while request in flight");
     resetState(CB_NONE);
-    rbusEvent_SubscribeAsync(h, EVENT1, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, EVENT1);
     usleep(IN_FLIGHT_MS * 1000);
     rc = unsubscribeEx(h, EVENT1);
     sleep(2);
@@ -234,7 +248,8 @@ static void test_unsubscribe_in_flight(void)
     snprintf(detail, sizeof(detail), "unsubscribe rc=%d, re-subscribe rc=%d (expect 0,0), callbacks=%d (expect 1)",
         rc, rc2, getCallbacks());
     result(rc == RBUS_ERROR_SUCCESS && rc2 == RBUS_ERROR_SUCCESS && getCallbacks() == 1, detail);
-    unsubscribeEx(h, EVENT1);
+    if(unsubscribeEx(h, EVENT1) != RBUS_ERROR_SUCCESS)
+        printf("consumer: cleanup unsubscribe %s failed\n", EVENT1);
     rbus_close(h);
 }
 
@@ -245,7 +260,7 @@ static void test_unsubscribe_in_callback(void)
     int rc;
     startTest("4 unsubscribe from success callback");
     resetState(CB_UNSUBSCRIBE);
-    rbusEvent_SubscribeAsync(h, EVENT2, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, EVENT2);
     waitForCallbacks(1, 5);
     sleep(3);
     pthread_mutex_lock(&gState.lock);
@@ -262,7 +277,7 @@ static void test_error_callback(void)
     rbusHandle_t h = openHandle("AsyncSubConsumer5");
     startTest("5 error callback");
     resetState(CB_NONE);
-    rbusEvent_SubscribeAsync(h, REJECT, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, REJECT);
     result(waitForCallbacks(1, 5) && getLastError() != RBUS_ERROR_SUCCESS, "error reported in callback");
     rbus_close(h);
 }
@@ -273,7 +288,7 @@ static void test_close_in_flight(void)
     rbusHandle_t h = openHandle("AsyncSubConsumer6");
     startTest("6 rbus_close while request in flight");
     resetState(CB_NONE);
-    rbusEvent_SubscribeAsync(h, EVENT3, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, EVENT3);
     usleep(IN_FLIGHT_MS * 1000);
     rbus_close(h);
     sleep(2);
@@ -286,7 +301,7 @@ static void test_close_in_callback(void)
     rbusHandle_t h = openHandle("AsyncSubConsumer7");
     startTest("7 rbus_close from success callback");
     resetState(CB_CLOSE);
-    rbusEvent_SubscribeAsync(h, EVENT3, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, EVENT3);
     waitForCallbacks(1, 5);
     sleep(2);
     result(getCallbacks() == 1, "handle closed from callback without crash");
@@ -298,7 +313,7 @@ static void test_close_during_callback(void)
     rbusHandle_t h = openHandle("AsyncSubConsumer8");
     startTest("8 rbus_close while callback calls rbus_open/rbus_close");
     resetState(CB_OPEN_CLOSE_OTHER);
-    rbusEvent_SubscribeAsync(h, EVENT1, eventHandler, asyncHandler, NULL, 0);
+    subscribeAsync(h, EVENT1);
     while(getCallbacks() == 0)
         usleep(10 * 1000);
     rbus_close(h); /* the callback is now sleeping, then takes gMutex in rbus_open */
@@ -317,7 +332,11 @@ int main(int argc, char* argv[])
     int i;
 
     setvbuf(stdout, NULL, _IONBF, 0);
-    pthread_mutex_init(&gState.lock, NULL);
+    if(pthread_mutex_init(&gState.lock, NULL) != 0)
+    {
+        printf("consumer: pthread_mutex_init failed\n");
+        return 1;
+    }
     signal(SIGALRM, watchdog);
 
     for(i = 0; i < numTests; i++)

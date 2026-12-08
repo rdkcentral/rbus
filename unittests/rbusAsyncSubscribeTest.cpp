@@ -128,7 +128,8 @@ static int asubProvider(int readyFd)
                 event.name = gAsubEvents[i];
                 event.data = data;
                 event.type = RBUS_EVENT_GENERAL;
-                rbusEvent_Publish(handle, &event);
+                if(rbusEvent_Publish(handle, &event) != RBUS_ERROR_SUCCESS)
+                    printf("asubProvider: rbusEvent_Publish %s failed\n", gAsubEvents[i]);
                 rbusObject_Release(data);
             }
         }
@@ -143,7 +144,8 @@ static int asubProvider(int readyFd)
     }
     pthread_mutex_unlock(&gAsubProvLock);
 
-    rbus_unregDataElements(handle, ASUB_NUM_EVENTS, elements);
+    if(rbus_unregDataElements(handle, ASUB_NUM_EVENTS, elements) != RBUS_ERROR_SUCCESS)
+        printf("asubProvider: rbus_unregDataElements failed\n");
     rbus_close(handle);
     return leaked;
 }
