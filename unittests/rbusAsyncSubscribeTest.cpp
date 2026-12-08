@@ -164,7 +164,9 @@ static int gAsubFailures;
 
 #define ASUB_CHECK(cond) do { if(!(cond)) { printf("asubConsumer: check failed: %s (line %d)\n", #cond, __LINE__); gAsubFailures++; } } while(0)
 
-static int asubGet(int* v) { int r; pthread_mutex_lock(&gAsubLock); r = *v; pthread_mutex_unlock(&gAsubLock); return r; }
+static int asubGetCallbacks(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubCallbacks; pthread_mutex_unlock(&gAsubLock); return r; }
+static int asubGetEventCount(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubEventCount; pthread_mutex_unlock(&gAsubLock); return r; }
+static int asubGetUnsubRc(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubUnsubRc; pthread_mutex_unlock(&gAsubLock); return r; }
 
 static void asubWatchdog(int sig) { (void)sig; printf("asubConsumer: watchdog expired (deadlock)\n"); _exit(ASUB_DEADLOCK_EXIT); }
 
@@ -247,7 +249,7 @@ static rbusHandle_t asubOpen(asubCallbackAction action)
 static void asubWaitCallbacks(int count, int seconds)
 {
     int i;
-    for(i = 0; i < seconds * 10 && asubGet(&gAsubCallbacks) < count; i++)
+    for(i = 0; i < seconds * 10 && asubGetCallbacks() < count; i++)
         usleep(100 * 1000);
 }
 
@@ -285,7 +287,7 @@ static int asubUnsubscribeWhilePending(void)
     sleep(2);
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_NO_PROVIDER) == RBUS_ERROR_SUCCESS);
     sleep(2);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 0);
+    ASUB_CHECK(asubGetCallbacks() == 0);
     rbus_close(h);
     return gAsubFailures;
 }
@@ -297,11 +299,11 @@ static int asubUnsubscribeWhileInFlight(void)
     usleep(ASUB_IN_FLIGHT_MS * 1000);
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
     sleep(2);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 0);
+    ASUB_CHECK(asubGetCallbacks() == 0);
     /* the cancelled subscription is gone, so subscribing again works */
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+    ASUB_CHECK(asubGetCallbacks() == 1);
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
     rbus_close(h);
     return gAsubFailures;
@@ -313,9 +315,9 @@ static int asubUnsubscribeFromCallback(void)
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT2, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
     sleep(3);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
-    ASUB_CHECK(asubGet(&gAsubUnsubRc) == RBUS_ERROR_SUCCESS);
-    ASUB_CHECK(asubGet(&gAsubEventCount) == 0);
+    ASUB_CHECK(asubGetCallbacks() == 1);
+    ASUB_CHECK(asubGetUnsubRc() == RBUS_ERROR_SUCCESS);
+    ASUB_CHECK(asubGetEventCount() == 0);
     rbus_close(h);
     return gAsubFailures;
 }
@@ -329,7 +331,7 @@ static int asubErrorCallback(void)
     pthread_mutex_lock(&gAsubLock);
     err = gAsubLastError;
     pthread_mutex_unlock(&gAsubLock);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+    ASUB_CHECK(asubGetCallbacks() == 1);
     ASUB_CHECK(err != RBUS_ERROR_SUCCESS);
     rbus_close(h);
     return gAsubFailures;
@@ -342,7 +344,7 @@ static int asubCloseWhileInFlight(void)
     usleep(ASUB_IN_FLIGHT_MS * 1000);
     rbus_close(h);
     sleep(2);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 0);
+    ASUB_CHECK(asubGetCallbacks() == 0);
     return gAsubFailures;
 }
 
@@ -353,7 +355,7 @@ static int asubCloseFromCallback(void)
     int threads;
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT2, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+    ASUB_CHECK(asubGetCallbacks() == 1);
 
     /* the last handle was closed from the callback: the retrier thread must exit by itself */
     threads = asubWaitThreadCount(baseThreads, 5);
@@ -365,7 +367,7 @@ static int asubCloseFromCallback(void)
     h = asubOpen(ASUB_CB_NONE);
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+    ASUB_CHECK(asubGetCallbacks() == 1);
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
     rbus_close(h);
     return gAsubFailures;
@@ -411,7 +413,7 @@ static int asubCloseWhileCallbackCallsRbus(void)
     rbusHandle_t h = asubOpen(ASUB_CB_OPEN_CLOSE_OTHER);
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
-    ASUB_CHECK(asubGet(&gAsubCallbacks) == 1);
+    ASUB_CHECK(asubGetCallbacks() == 1);
     rbus_close(h); /* the callback is still running and calls rbus_open/rbus_close */
     return gAsubFailures;
 }
