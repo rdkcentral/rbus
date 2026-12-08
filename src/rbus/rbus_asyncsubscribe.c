@@ -355,7 +355,8 @@ static void* AsyncSubscribeRetrier_threadFunc(void* data)
             LOCK();
         }
 
-        if(gRetrier->stopWhenIdle)
+        /* if another thread is already stopping (joining) the worker, leave it to that thread */
+        if(gRetrier->stopWhenIdle && gRetrier->isRunning && !gRetrier->stopping)
         {
             size_t size;
             rtList_GetSize(gRetrier->items, &size);
