@@ -493,7 +493,7 @@ static void rbusSubscriptions_loadCache(rbusSubscriptions_t subscriptions)
 
     snprintf(filePath, 256, CACHE_FILE_PATH_FORMAT, subscriptions->tmpDir, subscriptions->componentName);
 
-    RBUSLOG_INFO("file %s", filePath);
+    RBUSLOG_DEBUG("file %s", filePath);
 
     file = rbusSubscriptions_openCache(filePath, false);
     if(!file)
