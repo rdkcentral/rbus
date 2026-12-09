@@ -666,26 +666,127 @@ uint32_t rbusValue_GetL(rbusValue_t v)
     }
 }
 
-void rbusValue_SetTLV(rbusValue_t v, rbusValueType_t type, uint32_t length, void const* value)
+bool rbus_getTLVExpectedLength(rbusValueType_t type,
+                               size_t *expectedLength)
 {
-    VERIFY_NULL(v);
-    VERIFY_NULL(value);
+    if (!expectedLength)
+        return false;
+
+    *expectedLength = 0;
 
     switch(type)
     {
-    /*Calling rbusValue_SetString/rbusValue_SetBuffer so the value's internal buffer is created.*/
+        case RBUS_BOOLEAN:  *expectedLength = sizeof(bool); break;
+        case RBUS_CHAR:     *expectedLength = sizeof(char); break;
+        case RBUS_BYTE:     *expectedLength = sizeof(unsigned char); break;
+        case RBUS_INT8:     *expectedLength = sizeof(int8_t); break;
+        case RBUS_UINT8:    *expectedLength = sizeof(uint8_t); break;
+        case RBUS_INT16:    *expectedLength = sizeof(int16_t); break;
+        case RBUS_UINT16:   *expectedLength = sizeof(uint16_t); break;
+        case RBUS_INT32:    *expectedLength = sizeof(int32_t); break;
+        case RBUS_UINT32:   *expectedLength = sizeof(uint32_t); break;
+        case RBUS_INT64:    *expectedLength = sizeof(int64_t); break;
+        case RBUS_UINT64:   *expectedLength = sizeof(uint64_t); break;
+        case RBUS_SINGLE:   *expectedLength = sizeof(float); break;
+        case RBUS_DOUBLE:   *expectedLength = sizeof(double); break;
+        case RBUS_DATETIME: *expectedLength = sizeof(rbusDateTime_t); break;
+
+        default:
+            return false;
+    }
+
+    return true;
+}
+
+void rbusValue_SetTLV(rbusValue_t v, rbusValueType_t type, uint32_t length, void const* value)
+{
+    size_t expectedLength = 0;
+
+    if(!v)
+    {
+        RBUSLOG_WARN("rbusValue_SetTLV rejected NULL value handle");
+        return;
+    }
+
+    if(type == RBUS_NONE)
+    {
+        if(length != 0)
+        {
+            RBUSLOG_WARN("rbusValue_SetTLV rejected RBUS_NONE with length %u", length);
+            return;
+        }
+        rbusValue_FreeInternal(v);
+        v->type = RBUS_NONE;
+        return;
+    }
+
+    if(!value)
+    {
+        RBUSLOG_WARN("rbusValue_SetTLV rejected NULL data");
+        return;
+    }
+
+    switch(type)
+    {
     case RBUS_STRING:
+        /* Keep your existing string validation and handling */
+        if(length == 0 || length > INT_MAX ||
+           memchr(value, '\0', length) != (char *)value + length - 1)
+        {
+            RBUSLOG_WARN("rbusValue_SetTLV rejected invalid string length %u", length);
+            return;
+        }
         rbusValue_SetString(v, (char const*)value);
         break;
+
     case RBUS_BYTES:
-        rbusValue_SetBytes(v, value, length);
+        /* Keep your existing byte validation and handling */
+        if(length > INT_MAX)
+        {
+            RBUSLOG_WARN("rbusValue_SetTLV rejected invalid byte length %u", length);
+            return;
+        }
+        rbusValue_SetBytes(v, value, (int)length);
         break;
-    default:
+
+    case RBUS_BOOLEAN:
+    case RBUS_CHAR:
+    case RBUS_BYTE:
+    case RBUS_INT8:
+    case RBUS_UINT8:
+    case RBUS_INT16:
+    case RBUS_UINT16:
+    case RBUS_INT32:
+    case RBUS_UINT32:
+    case RBUS_INT64:
+    case RBUS_UINT64:
+    case RBUS_SINGLE:
+    case RBUS_DOUBLE:
+    case RBUS_DATETIME:
+        if(!rbus_getTLVExpectedLength(type, &expectedLength))
+        {
+            RBUSLOG_WARN("rbusValue_SetTLV rejected unsupported type %d", type);
+            return;
+        }
+
+        if(length != expectedLength)
+        {
+            RBUSLOG_WARN("rbusValue_SetTLV rejected type %d with length %u",
+                         type, length);
+            return;
+        }
+
         rbusValue_FreeInternal(v);
         v->type = type;
-        memcpy(&v->d.b, value, length);
+	memcpy(&v->d.b, value, expectedLength);
         break;
+
+    case RBUS_OBJECT:
+    default:
+        RBUSLOG_WARN("rbusValue_SetTLV rejected unsupported type %d", type);
+        return;
     }
+
     assert(rbusValue_GetL(v) == length);
 }
 
