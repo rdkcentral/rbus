@@ -69,6 +69,25 @@ TEST(rbusValueTest, set_tlv_accepts_zero_length_none)
   rbusValue_Release(val);
 }
 
+TEST(rbusValueTest, set_tlv_rejects_invalid_lengths_and_types)
+{
+  rbusValue_t value = NULL;
+  uint32_t data = 0x12345678;
+  uint8_t oversizedDateTime[sizeof(rbusDateTime_t) + 16] = {0};
+  rbusValue_Init(&value);
+
+  rbusValue_SetTLV(value, RBUS_INT32, sizeof(data) - 1, &data);
+  EXPECT_EQ(rbusValue_GetType(value), RBUS_NONE);
+  rbusValue_SetTLV(value, RBUS_INT32, sizeof(data) + 1, &data);
+  EXPECT_EQ(rbusValue_GetType(value), RBUS_NONE);
+  rbusValue_SetTLV(value, RBUS_DATETIME, sizeof(oversizedDateTime), oversizedDateTime);
+  EXPECT_EQ(rbusValue_GetType(value), RBUS_NONE);
+  rbusValue_SetTLV(value, (rbusValueType_t)0xFFFF, sizeof(data), &data);
+  EXPECT_EQ(rbusValue_GetType(value), RBUS_NONE);
+
+  rbusValue_Release(value);
+}
+
 TEST(rbusValueTest, set_tlv_accepts_valid_datetime)
 {
   rbusValue_t value;
