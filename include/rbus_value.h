@@ -360,16 +360,6 @@ void rbusValue_MarshallTMtoRBUS(rbusDateTime_t* outvalue, const struct tm* inval
  */
 void rbusValue_UnMarshallRBUStoTM(struct tm* outvalue, const rbusDateTime_t* invalue);
 
-/**
-* @brief Get the expected TLV data length for a given RBUS value type.
-*
-* @param[in]  type           RBUS value type for which the expected length is required.
-* @param[out] expectedLength Pointer to store the expected data length in bytes.
-*
-* @return true  If the expected length is successfully determined.
-* @return false If the output pointer is NULL or the RBUS type is unsupported.
-*/
-bool rbus_getTLVExpectedLength(rbusValueType_t type, size_t *expectedLength);
 #ifdef __cplusplus
 }
 #endif

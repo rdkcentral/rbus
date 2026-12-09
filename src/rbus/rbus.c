@@ -412,29 +412,6 @@ static bool _parse_rbusData_to_value (char const* pBuff, rbusLegacyDataType_t le
 //*************************** SERIALIZE/DERIALIZE FUNCTIONS ***************************//
 #define DEBUG_SERIALIZER 0
 
-static bool _isValidTLV(rbusValueType_t type, uint32_t length, uint8_t const* value)
-{
-    size_t expectedLength;
-
-    if(type == RBUS_NONE)
-        return length == 0;
-    if(!value)
-        return false;
-
-    switch(type)
-    {
-    case RBUS_STRING:
-        return length > 0 && length <= INT_MAX &&
-            memchr(value, '\0', length) == value + length - 1;
-    case RBUS_BYTES:
-        return length <= INT_MAX;
-    default:
-	if (!rbus_getTLVExpectedLength(type, &expectedLength))
-            return false;
-    }
-    return length == expectedLength;
-}
-
 rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg);
 void rbusValue_appendToMessage(char const* name, rbusValue_t value, rbusMessage msg);
 rbusError_t rbusProperty_initFromMessage(rbusProperty_t* property, rbusMessage msg);
@@ -556,10 +533,9 @@ rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
                     break;
                 case RBUS_DATETIME:
                 default:
-                    if(rbusMessage_GetBytes(msg, &data, &length) != RT_OK ||
-                       !_isValidTLV(type, length, data))
+                    if(rbusMessage_GetBytes(msg, &data, &length) != RT_OK)
                     {
-                        RBUSLOG_WARN("rbusValue_initFromMessage: invalid value data for type %d", type);
+                        RBUSLOG_WARN("rbusValue_initFromMessage: invalid input");
                         return RBUS_ERROR_INVALID_INPUT;
                     }
                     rbusValue_SetTLV(*value, type, length, data);
