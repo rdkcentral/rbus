@@ -36,6 +36,7 @@
 #include <pthread.h>
 #include <sys/wait.h>
 #include <rbus.h>
+#include "rbus_asyncsubscribe.h"
 
 #define ASUB_EVENT1      "Device.AsyncSubGtest.Event1!"
 #define ASUB_EVENT2      "Device.AsyncSubGtest.Event2!"
@@ -192,14 +193,6 @@ static int gAsubConsumerReleaseFd = -1;
 
 #define ASUB_CHECK(cond) do { if(!(cond)) { printf("asubConsumer: check failed: %s (line %d)\n", #cond, __LINE__); gAsubFailures++; } } while(0)
 
-typedef struct
-{
-    rbusHandle_t handle;
-    pthread_mutex_t lock;
-    pthread_cond_t startedCond;
-    int started;
-} asubCloseRequest;
-
 static int asubGetCallbacks(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubCallbacks; pthread_mutex_unlock(&gAsubLock); return r; }
 static int asubGetEventCount(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubEventCount; pthread_mutex_unlock(&gAsubLock); return r; }
 static int asubGetUnsubRc(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubUnsubRc; pthread_mutex_unlock(&gAsubLock); return r; }
@@ -232,17 +225,6 @@ static int asubReleaseProviderHandler(void)
         n = write(gAsubConsumerReleaseFd, &release, 1);
     while(n < 0 && errno == EINTR);
     return n == 1;
-}
-
-static void* asubCloseRequestThread(void* data)
-{
-    asubCloseRequest* request = (asubCloseRequest*)data;
-    pthread_mutex_lock(&request->lock);
-    request->started = 1;
-    pthread_cond_signal(&request->startedCond);
-    pthread_mutex_unlock(&request->lock);
-    rbus_close(request->handle);
-    return NULL;
 }
 
 static void asubEventHandler(rbusHandle_t handle, rbusEvent_t const* event, rbusEventSubscription_t* subscription)
@@ -405,50 +387,31 @@ static int asubErrorCallback(void)
     return gAsubFailures;
 }
 
+static void* asubCloseThread(void* handle);
+
 static int asubCloseWhileInFlight(void)
 {
     rbusHandle_t h = asubOpen(ASUB_CB_NONE);
-    asubCloseRequest request;
     pthread_t thread;
-    int initRc, createRc;
+    int i, createRc;
 
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     ASUB_CHECK(asubWaitForProviderHandler());
-    request.handle = h;
-    request.started = 0;
-    initRc = pthread_mutex_init(&request.lock, NULL);
-    ASUB_CHECK(initRc == 0);
-    if(initRc != 0)
-    {
-        ASUB_CHECK(asubReleaseProviderHandler());
-        rbus_close(h);
-        return gAsubFailures;
-    }
-    initRc = pthread_cond_init(&request.startedCond, NULL);
-    ASUB_CHECK(initRc == 0);
-    if(initRc != 0)
-    {
-        pthread_mutex_destroy(&request.lock);
-        ASUB_CHECK(asubReleaseProviderHandler());
-        rbus_close(h);
-        return gAsubFailures;
-    }
-    createRc = pthread_create(&thread, NULL, asubCloseRequestThread, &request);
+    createRc = pthread_create(&thread, NULL, asubCloseThread, h);
     ASUB_CHECK(createRc == 0);
     if(createRc == 0)
     {
-        pthread_mutex_lock(&request.lock);
-        while(!request.started)
-            pthread_cond_wait(&request.startedCond, &request.lock);
-        pthread_mutex_unlock(&request.lock);
+        /* rbus_close marks the in-flight item cancelled before it waits for the worker, and a
+           cancelled item no longer matches this lookup. Release the provider only after that. */
+        for(i = 0; i < 500 && rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL); i++)
+            usleep(10 * 1000);
+        ASUB_CHECK(!rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL));
     }
     ASUB_CHECK(asubReleaseProviderHandler());
     if(createRc == 0)
         ASUB_CHECK(pthread_join(thread, NULL) == 0);
     else
         rbus_close(h);
-    pthread_cond_destroy(&request.startedCond);
-    pthread_mutex_destroy(&request.lock);
     sleep(2);
     ASUB_CHECK(asubGetCallbacks() == 0);
     return gAsubFailures;
