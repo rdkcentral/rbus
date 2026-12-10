@@ -32,6 +32,7 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <errno.h>
 #include <pthread.h>
 #include <sys/wait.h>
 #include <rbus.h>
@@ -43,8 +44,7 @@
 #define ASUB_NUM_EVENTS  3
 #define ASUB_REJECT_IDX  2
 
-#define ASUB_SUBSCRIBE_DELAY_MS 500  /* provider: keeps the request in flight */
-#define ASUB_IN_FLIGHT_MS       200  /* consumer: acts while the request is in flight */
+#define ASUB_SUBSCRIBE_DELAY_MS 500  /* provider: keeps unrelated requests in flight */
 #define ASUB_WATCHDOG_SECONDS   30
 #define ASUB_DEADLOCK_EXIT      99
 
@@ -54,6 +54,9 @@ static char const* gAsubEvents[ASUB_NUM_EVENTS] = { ASUB_EVENT1, ASUB_EVENT2, AS
 static int gAsubSubCount[ASUB_NUM_EVENTS];
 static pthread_mutex_t gAsubProvLock = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t gAsubProvStop = 0;
+static int gAsubProviderEnteredFd = -1;
+static int gAsubProviderReleaseFd = -1;
+static int gAsubGateNextSubscribe;
 
 static void asubProviderStop(int sig) { (void)sig; gAsubProvStop = 1; }
 
@@ -70,7 +73,29 @@ static rbusError_t asubEventSubHandler(rbusHandle_t handle, rbusEventSubAction_t
         return RBUS_ERROR_INVALID_INPUT;
     if(action == RBUS_EVENT_ACTION_SUBSCRIBE)
     {
-        usleep(ASUB_SUBSCRIBE_DELAY_MS * 1000);
+        int gateRequest;
+        pthread_mutex_lock(&gAsubProvLock);
+        gateRequest = gAsubGateNextSubscribe;
+        gAsubGateNextSubscribe = 0;
+        pthread_mutex_unlock(&gAsubProvLock);
+        if(gateRequest)
+        {
+            char entrySignal = 'e';
+            char release;
+            ssize_t n;
+            do
+                n = write(gAsubProviderEnteredFd, &entrySignal, 1);
+            while(n < 0 && errno == EINTR && !gAsubProvStop);
+            if(n != 1)
+                return RBUS_ERROR_BUS_ERROR;
+            do
+                n = read(gAsubProviderReleaseFd, &release, 1);
+            while(n < 0 && errno == EINTR && !gAsubProvStop);
+            if(n != 1 || release != 'r')
+                return RBUS_ERROR_BUS_ERROR;
+        }
+        else
+            usleep(ASUB_SUBSCRIBE_DELAY_MS * 1000);
         if(i == ASUB_REJECT_IDX)
             return RBUS_ERROR_ACCESS_NOT_ALLOWED;
     }
@@ -81,7 +106,7 @@ static rbusError_t asubEventSubHandler(rbusHandle_t handle, rbusEventSubAction_t
 }
 
 /* returns the number of provider-side subscriptions still active */
-static int asubProvider(int readyFd)
+static int asubProvider(int readyFd, bool gateSubscribe)
 {
     rbusHandle_t handle;
     rbusDataElement_t elements[ASUB_NUM_EVENTS];
@@ -106,7 +131,8 @@ static int asubProvider(int readyFd)
     }
     if(write(readyFd, "r", 1) != 1)
         printf("asubProvider: failed to signal ready\n");
-    close(readyFd);
+    if(!gateSubscribe)
+        close(readyFd);
 
     while(!gAsubProvStop && ticks++ < 60 * 10)
     {
@@ -161,8 +187,18 @@ static int gAsubUnsubRc;
 static rbusError_t gAsubLastError;
 static asubCallbackAction gAsubAction;
 static int gAsubFailures;
+static int gAsubConsumerEnteredFd = -1;
+static int gAsubConsumerReleaseFd = -1;
 
 #define ASUB_CHECK(cond) do { if(!(cond)) { printf("asubConsumer: check failed: %s (line %d)\n", #cond, __LINE__); gAsubFailures++; } } while(0)
+
+typedef struct
+{
+    rbusHandle_t handle;
+    pthread_mutex_t lock;
+    pthread_cond_t startedCond;
+    int started;
+} asubCloseRequest;
 
 static int asubGetCallbacks(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubCallbacks; pthread_mutex_unlock(&gAsubLock); return r; }
 static int asubGetEventCount(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubEventCount; pthread_mutex_unlock(&gAsubLock); return r; }
@@ -176,6 +212,37 @@ static int asubUnsubscribeEx(rbusHandle_t handle, char const* eventName)
     memset(&sub, 0, sizeof(sub));
     sub.eventName = eventName;
     return rbusEvent_UnsubscribeEx(handle, &sub, 1);
+}
+
+static int asubWaitForProviderHandler(void)
+{
+    char signal;
+    ssize_t n;
+    do
+        n = read(gAsubConsumerEnteredFd, &signal, 1);
+    while(n < 0 && errno == EINTR);
+    return n == 1 && signal == 'e';
+}
+
+static int asubReleaseProviderHandler(void)
+{
+    char release = 'r';
+    ssize_t n;
+    do
+        n = write(gAsubConsumerReleaseFd, &release, 1);
+    while(n < 0 && errno == EINTR);
+    return n == 1;
+}
+
+static void* asubCloseRequestThread(void* data)
+{
+    asubCloseRequest* request = (asubCloseRequest*)data;
+    pthread_mutex_lock(&request->lock);
+    request->started = 1;
+    pthread_cond_signal(&request->startedCond);
+    pthread_mutex_unlock(&request->lock);
+    rbus_close(request->handle);
+    return NULL;
 }
 
 static void asubEventHandler(rbusHandle_t handle, rbusEvent_t const* event, rbusEventSubscription_t* subscription)
@@ -296,8 +363,9 @@ static int asubUnsubscribeWhileInFlight(void)
 {
     rbusHandle_t h = asubOpen(ASUB_CB_NONE);
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
-    usleep(ASUB_IN_FLIGHT_MS * 1000);
+    ASUB_CHECK(asubWaitForProviderHandler());
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
+    ASUB_CHECK(asubReleaseProviderHandler());
     sleep(2);
     ASUB_CHECK(asubGetCallbacks() == 0);
     /* the cancelled subscription is gone, so subscribing again works */
@@ -340,9 +408,47 @@ static int asubErrorCallback(void)
 static int asubCloseWhileInFlight(void)
 {
     rbusHandle_t h = asubOpen(ASUB_CB_NONE);
+    asubCloseRequest request;
+    pthread_t thread;
+    int initRc, createRc;
+
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
-    usleep(ASUB_IN_FLIGHT_MS * 1000);
-    rbus_close(h);
+    ASUB_CHECK(asubWaitForProviderHandler());
+    request.handle = h;
+    request.started = 0;
+    initRc = pthread_mutex_init(&request.lock, NULL);
+    ASUB_CHECK(initRc == 0);
+    if(initRc != 0)
+    {
+        ASUB_CHECK(asubReleaseProviderHandler());
+        rbus_close(h);
+        return gAsubFailures;
+    }
+    initRc = pthread_cond_init(&request.startedCond, NULL);
+    ASUB_CHECK(initRc == 0);
+    if(initRc != 0)
+    {
+        pthread_mutex_destroy(&request.lock);
+        ASUB_CHECK(asubReleaseProviderHandler());
+        rbus_close(h);
+        return gAsubFailures;
+    }
+    createRc = pthread_create(&thread, NULL, asubCloseRequestThread, &request);
+    ASUB_CHECK(createRc == 0);
+    if(createRc == 0)
+    {
+        pthread_mutex_lock(&request.lock);
+        while(!request.started)
+            pthread_cond_wait(&request.startedCond, &request.lock);
+        pthread_mutex_unlock(&request.lock);
+    }
+    ASUB_CHECK(asubReleaseProviderHandler());
+    if(createRc == 0)
+        ASUB_CHECK(pthread_join(thread, NULL) == 0);
+    else
+        rbus_close(h);
+    pthread_cond_destroy(&request.startedCond);
+    pthread_mutex_destroy(&request.lock);
     sleep(2);
     ASUB_CHECK(asubGetCallbacks() == 0);
     return gAsubFailures;
@@ -420,29 +526,43 @@ static int asubCloseWhileCallbackCallsRbus(void)
 
 /* ---------------- test driver ---------------- */
 
-static void asubRunTest(int (*consumer)(void))
+static void asubRunTest(int (*consumer)(void), bool gateSubscribe = false)
 {
     int readyPipe[2];
+    int releasePipe[2] = { -1, -1 };
     int consumerStatus = 0, providerStatus = 0;
     char ready = 0;
     pid_t provider, consumerPid;
 
     ASSERT_EQ(pipe(readyPipe), 0);
+    if(gateSubscribe)
+        ASSERT_EQ(pipe(releasePipe), 0);
     provider = fork();
     ASSERT_GE(provider, 0);
     if(provider == 0)
     {
         close(readyPipe[0]);
-        _exit(asubProvider(readyPipe[1]));
+        if(gateSubscribe)
+        {
+            close(releasePipe[1]);
+            gAsubProviderEnteredFd = readyPipe[1];
+            gAsubProviderReleaseFd = releasePipe[0];
+            gAsubGateNextSubscribe = 1;
+        }
+        _exit(asubProvider(readyPipe[1], gateSubscribe));
     }
     close(readyPipe[1]);
+    if(gateSubscribe)
+        close(releasePipe[0]);
     if(read(readyPipe[0], &ready, 1) != 1)
         ready = 0;
-    close(readyPipe[0]);
     if(ready != 'r')
     {
         kill(provider, SIGTERM);
         waitpid(provider, &providerStatus, 0);
+        if(gateSubscribe)
+            close(releasePipe[1]);
+        close(readyPipe[0]);
         FAIL() << "provider failed to start, status " << providerStatus;
     }
 
@@ -450,10 +570,18 @@ static void asubRunTest(int (*consumer)(void))
     ASSERT_GE(consumerPid, 0);
     if(consumerPid == 0)
     {
+        if(gateSubscribe)
+        {
+            gAsubConsumerEnteredFd = readyPipe[0];
+            gAsubConsumerReleaseFd = releasePipe[1];
+        }
         signal(SIGALRM, asubWatchdog);
         alarm(ASUB_WATCHDOG_SECONDS);
         _exit(consumer());
     }
+    close(readyPipe[0]);
+    if(gateSubscribe)
+        close(releasePipe[1]);
     waitpid(consumerPid, &consumerStatus, 0);
 
     sleep(1); /* let pending unsubscribes reach the provider */
@@ -475,7 +603,7 @@ TEST(rbusAsyncSubscribeLifetimeTest, unsubscribeWhilePending)
 
 TEST(rbusAsyncSubscribeLifetimeTest, unsubscribeWhileRequestInFlight)
 {
-    asubRunTest(asubUnsubscribeWhileInFlight);
+    asubRunTest(asubUnsubscribeWhileInFlight, true);
 }
 
 TEST(rbusAsyncSubscribeLifetimeTest, unsubscribeFromSuccessCallback)
@@ -490,7 +618,7 @@ TEST(rbusAsyncSubscribeLifetimeTest, errorCallback)
 
 TEST(rbusAsyncSubscribeLifetimeTest, closeWhileRequestInFlight)
 {
-    asubRunTest(asubCloseWhileInFlight);
+    asubRunTest(asubCloseWhileInFlight, true);
 }
 
 TEST(rbusAsyncSubscribeLifetimeTest, closeFromSuccessCallback)
