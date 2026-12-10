@@ -456,9 +456,6 @@ static void dispatch_method_call(rbusMessage msg, const rtMessageHeader *hdr, se
         rbus_sendResponse(hdr, NULL);
         return;
     }
-        rbus_sendResponse(hdr, NULL);
-        return;
-    }
     rbus_setOpenTelemetryContext(traceParent, traceState);
 
     lock();
