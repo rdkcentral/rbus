@@ -662,8 +662,7 @@ static rbusError_t rbusPropertyList_initFromMessageInternal(rbusProperty_t* prop
     while(--numProps >= 0)
     {
         rbusProperty_t nextProp = NULL;
-        rbusError_t err =
-        rbusProperty_initFromMessageInternal(&nextProp, msg, depth + 1);
+        err = rbusProperty_initFromMessageInternal(&nextProp, msg, depth + 1);
 
         if(err != RBUS_ERROR_SUCCESS)
         {
