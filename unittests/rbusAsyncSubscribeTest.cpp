@@ -185,6 +185,8 @@ static pthread_mutex_t gAsubLock = PTHREAD_MUTEX_INITIALIZER;
 static int gAsubCallbacks;
 static int gAsubEventCount;
 static int gAsubUnsubRc;
+static int gAsubCloseDone;
+static rbusError_t gAsubCloseRc;
 static rbusError_t gAsubLastError;
 static asubCallbackAction gAsubAction;
 static int gAsubFailures;
@@ -196,6 +198,7 @@ static int gAsubConsumerReleaseFd = -1;
 static int asubGetCallbacks(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubCallbacks; pthread_mutex_unlock(&gAsubLock); return r; }
 static int asubGetEventCount(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubEventCount; pthread_mutex_unlock(&gAsubLock); return r; }
 static int asubGetUnsubRc(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubUnsubRc; pthread_mutex_unlock(&gAsubLock); return r; }
+static int asubGetCloseDone(void) { int r; pthread_mutex_lock(&gAsubLock); r = gAsubCloseDone; pthread_mutex_unlock(&gAsubLock); return r; }
 
 static void asubWatchdog(int sig) { (void)sig; printf("asubConsumer: watchdog expired (deadlock)\n"); _exit(ASUB_DEADLOCK_EXIT); }
 
@@ -258,7 +261,11 @@ static void asubAsyncHandler(rbusHandle_t handle, rbusEventSubscription_t* subsc
     }
     else if(action == ASUB_CB_CLOSE)
     {
-        rbus_close(handle);
+        rbusError_t rc = rbus_close(handle);
+        pthread_mutex_lock(&gAsubLock);
+        gAsubCloseRc = rc;
+        gAsubCloseDone = 1;
+        pthread_mutex_unlock(&gAsubLock);
     }
     else if(action == ASUB_CB_OPEN_CLOSE_OTHER)
     {
@@ -276,6 +283,8 @@ static void asubReset(asubCallbackAction action)
     pthread_mutex_lock(&gAsubLock);
     gAsubCallbacks = gAsubEventCount = 0;
     gAsubUnsubRc = -1;
+    gAsubCloseDone = 0;
+    gAsubCloseRc = RBUS_ERROR_BUS_ERROR;
     gAsubLastError = RBUS_ERROR_SUCCESS;
     gAsubAction = action;
     pthread_mutex_unlock(&gAsubLock);
@@ -344,16 +353,29 @@ static int asubUnsubscribeWhilePending(void)
 static int asubUnsubscribeWhileInFlight(void)
 {
     rbusHandle_t h = asubOpen(ASUB_CB_NONE);
+    int i;
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     ASUB_CHECK(asubWaitForProviderHandler());
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
+    /* The provider request is still gated: both APIs must keep the cancelled key reserved. */
+    ASUB_CHECK(rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL));
+    ASUB_CHECK(rbusEvent_Subscribe(h, ASUB_EVENT1, asubEventHandler, NULL, 0) == RBUS_ERROR_SUBSCRIPTION_ALREADY_EXIST);
+    ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUBSCRIPTION_ALREADY_EXIST);
     ASUB_CHECK(asubReleaseProviderHandler());
-    sleep(2);
+    /* the key is released only after the worker finishes cleanup */
+    for(i = 0; i < 50 && rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL); i++)
+        usleep(100 * 1000);
+    ASUB_CHECK(!rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL));
     ASUB_CHECK(asubGetCallbacks() == 0);
     /* the cancelled subscription is gone, so subscribing again works */
+    pthread_mutex_lock(&gAsubLock);
+    gAsubEventCount = 0;
+    pthread_mutex_unlock(&gAsubLock);
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT1, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
     asubWaitCallbacks(1, 5);
     ASUB_CHECK(asubGetCallbacks() == 1);
+    sleep(2);
+    ASUB_CHECK(asubGetEventCount() > 0);
     ASUB_CHECK(asubUnsubscribeEx(h, ASUB_EVENT1) == RBUS_ERROR_SUCCESS);
     rbus_close(h);
     return gAsubFailures;
@@ -401,11 +423,11 @@ static int asubCloseWhileInFlight(void)
     ASUB_CHECK(createRc == 0);
     if(createRc == 0)
     {
-        /* rbus_close marks the in-flight item cancelled before it waits for the worker, and a
-           cancelled item no longer matches this lookup. Release the provider only after that. */
-        for(i = 0; i < 500 && rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL); i++)
+        /* Observe cancellation separately; GetSubscription still reserves the key. */
+        for(i = 0; i < 50 && !rbusAsyncSubscribe_IsSubscriptionCancelled(h, ASUB_EVENT1, NULL); i++)
             usleep(10 * 1000);
-        ASUB_CHECK(!rbusAsyncSubscribe_GetSubscription(h, ASUB_EVENT1, NULL));
+        ASUB_CHECK(rbusAsyncSubscribe_IsSubscriptionCancelled(h, ASUB_EVENT1, NULL));
+        ASUB_CHECK(asubGetCallbacks() == 0);
     }
     ASUB_CHECK(asubReleaseProviderHandler());
     if(createRc == 0)
@@ -421,10 +443,21 @@ static int asubCloseFromCallback(void)
 {
     int baseThreads = asubThreadCount();
     rbusHandle_t h = asubOpen(ASUB_CB_CLOSE);
-    int threads;
+    int threads, i;
+    rbusError_t error, closeRc;
     ASUB_CHECK(rbusEvent_SubscribeAsync(h, ASUB_EVENT2, asubEventHandler, asubAsyncHandler, NULL, 0) == RBUS_ERROR_SUCCESS);
-    asubWaitCallbacks(1, 5);
+    for(i = 0; i < 50 && !asubGetCloseDone(); i++)
+        usleep(100 * 1000);
+    ASUB_CHECK(asubGetCloseDone());
+    if(!asubGetCloseDone())
+        return gAsubFailures;
+    pthread_mutex_lock(&gAsubLock);
+    error = gAsubLastError;
+    closeRc = gAsubCloseRc;
+    pthread_mutex_unlock(&gAsubLock);
     ASUB_CHECK(asubGetCallbacks() == 1);
+    ASUB_CHECK(error == RBUS_ERROR_SUCCESS);
+    ASUB_CHECK(closeRc == RBUS_ERROR_SUCCESS);
 
     /* the last handle was closed from the callback: the retrier thread must exit by itself */
     threads = asubWaitThreadCount(baseThreads, 5);

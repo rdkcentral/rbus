@@ -28,6 +28,8 @@ extern "C" {
 void rbusAsyncSubscribe_AddSubscription(rbusEventSubscription_t* subscription, rbusMessage payload);
 bool rbusAsyncSubscribe_RemoveSubscription(rbusEventSubscription_t* subscription);
 bool rbusAsyncSubscribe_GetSubscription(rbusHandle_t handle, char const* eventName, rbusFilter_t filter);
+/* Cancellation does not release the duplicate-subscription key until queue cleanup completes. */
+bool rbusAsyncSubscribe_IsSubscriptionCancelled(rbusHandle_t handle, char const* eventName, rbusFilter_t filter);
 void rbusAsyncSubscribe_CloseHandle(rbusHandle_t handle);
 /* Called by the async callback handler: takes ownership of the subscription away from the
    retry queue. Returns false if it was cancelled meanwhile; the retry queue then frees it. */

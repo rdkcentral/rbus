@@ -123,7 +123,7 @@ static int rbusAsyncSubscribeRetrier_CompareSubscription(const void *pitem, cons
 {
     AsyncSubscription_t* item = (AsyncSubscription_t*)pitem;
     rbusEventSubscription_t* sub = (rbusEventSubscription_t*)psub;
-    if((!item)||(!sub)||item->cancelled)
+    if((!item)||(!sub))
         return 1;
 
     if (item->subscription && (item->subscription->handle == sub->handle) &&
@@ -422,7 +422,8 @@ static void rbusAsyncSubscribeRetrier_StopWorker()
     RBUSLOG_DEBUG("%s enter", __FUNCTION__);
 
     LOCK();
-    if(!gRetrier->isRunning || gRetrier->stopping)
+    rtList_GetSize(gRetrier->items, &size);
+    if(size > 0 || !gRetrier->isRunning || gRetrier->stopping)
     {
         UNLOCK();
         return;
@@ -544,6 +545,23 @@ bool rbusAsyncSubscribe_GetSubscription(rbusHandle_t handle, char const* eventNa
     }
     UNLOCK();
     return sub_exist;
+}
+
+bool rbusAsyncSubscribe_IsSubscriptionCancelled(rbusHandle_t handle, char const* eventName, rbusFilter_t filter)
+{
+    rbusEventSubscription_t sub = {0};
+    AsyncSubscription_t* item;
+    bool cancelled;
+
+    INIT();
+    sub.handle = handle;
+    sub.eventName = eventName;
+    sub.filter = filter;
+    LOCK();
+    item = rtList_Find(gRetrier->items, &sub, rbusAsyncSubscribeRetrier_CompareSubscription);
+    cancelled = item && item->cancelled;
+    UNLOCK();
+    return cancelled;
 }
 
 void rbusAsyncSubscribe_CloseHandle(rbusHandle_t handle)
