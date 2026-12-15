@@ -2692,6 +2692,14 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
                 RBUSLOG_ERROR("Invalid event_name: %s, Element Table Subscription should end with '.'", event_name);
                 ret = RBUS_ERROR_INVALID_EVENT;
             }
+            /* The publishing thread waits interval * 1000 milliseconds in an
+               unsigned int: a negative interval or one that overflows the
+               product makes it wait almost forever or not at all. */
+            else if(interval < 0 || (uint32_t)interval > UINT32_MAX / 1000 || duration < 0)
+            {
+                RBUSLOG_ERROR("Invalid interval %d or duration %d for %s from %s", interval, duration, event_name, sender);
+                ret = RBUS_ERROR_INVALID_INPUT;
+            }
 
             int added = strncmp(method, METHOD_SUBSCRIBE, MAX_METHOD_NAME_LENGTH) == 0 ? 1 : 0;
 

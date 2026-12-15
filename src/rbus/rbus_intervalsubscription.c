@@ -124,7 +124,7 @@ static void* PublishingThreadFunc(void* rec)
         char *tmpptr = NULL;
         rtTime_t timeout;
         rtTimespec_t ts;
-        rtTime_Later(NULL, (sub->interval*1000), &timeout);
+        rtTime_Later(NULL, (unsigned int)sub->interval * 1000u, &timeout);
         err = pthread_cond_timedwait(&sub_rec->cond,
                 &sub_rec->mutex,
                 rtTime_ToTimespec(&timeout, &ts));
