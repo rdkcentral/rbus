@@ -1956,6 +1956,25 @@ int main(int argc, char* argv[])
   {
     rtLog_Warn("failed to create directory /tmp/.rbus, errno=%d", errno);
   }
+  else
+  {
+    /* The components write their files here. A directory that another
+       user made before the broker started lets that user put links in it:
+       take it over. Work on a descriptor, so that the owner cannot put a
+       link at the name between the check and the change. */
+    struct stat st;
+    int dir_fd = open("/tmp/.rbus", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0 || fstat(dir_fd, &st) != 0)
+      rtLog_Error("cannot open the directory /tmp/.rbus: %s", strerror(errno));
+    else if (st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH)))
+    {
+      rtLog_Warn("/tmp/.rbus is owned by uid %u mode %o: taking it over", (unsigned)st.st_uid, (unsigned)(st.st_mode & 07777));
+      if (fchown(dir_fd, geteuid(), getegid()) != 0 || fchmod(dir_fd, 0755) != 0)
+        rtLog_Error("cannot take over /tmp/.rbus: %s", strerror(errno));
+    }
+    if (dir_fd >= 0)
+      close(dir_fd);
+  }
 #ifdef ENABLE_RDKLOGGER
     rdk_logger_init("/etc/debug.ini");
 #endif

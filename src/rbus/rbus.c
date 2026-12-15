@@ -25,6 +25,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <rtVector.h>
 #include <rtMemory.h>
 #include <rbuscore.h>
@@ -2988,11 +2989,18 @@ rbusError_t rbus_open(rbusHandle_t* handle, char const* componentName)
     UnlockMutex();
 
     snprintf(filename, RTMSG_HEADER_MAX_TOPIC_LENGTH-1, "%s%d_%d", "/tmp/.rbus/", getpid(), tmpHandle->componentId);
-    FILE *fd  =  fopen(filename, "w");
-    if (fd)
+    /* The file only marks this process as alive. Another user may own
+       /tmp/.rbus and put a link or a FIFO at this name: do not follow a
+       link, do not wait for a FIFO and do not truncate. */
+    int fd = open(filename, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    if (fd >= 0)
     {
         RBUSLOG_DEBUG("(%s): %s File created successfully", componentName, filename);
-        fclose(fd);
+        close(fd);
+    }
+    else
+    {
+        RBUSLOG_WARN("(%s): cannot create %s: %s", componentName, filename, strerror(errno));
     }
 
     RBUSLOG_INFO(" rbus open (%s) success", componentName);
