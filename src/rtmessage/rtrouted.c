@@ -45,6 +45,7 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -538,6 +539,84 @@ rtConnectedClient_Destroy(rtConnectedClient* clnt)
   free(clnt);
 }
 
+/* How long the router waits for a client to take a message, in ms. */
+#define RTROUTED_SEND_TIMEOUT_MS 2000
+
+/*
+ * Send the whole message to a client. The router has one thread, so it does
+ * not block on a client that does not read its socket: it waits at most
+ * RTROUTED_SEND_TIMEOUT_MS, then shuts the connection down. The main loop
+ * then sees the end of the stream and removes the client.
+ */
+static ssize_t
+rtRouted_SendToClient(rtConnectedClient* client, struct iovec* iov, size_t iovcnt)
+{
+  ssize_t total = 0;
+  struct timespec now, deadline;
+
+  clock_gettime(CLOCK_MONOTONIC, &deadline);
+  deadline.tv_sec += RTROUTED_SEND_TIMEOUT_MS / 1000;
+  deadline.tv_nsec += (RTROUTED_SEND_TIMEOUT_MS % 1000) * 1000000L;
+  if (deadline.tv_nsec >= 1000000000L)
+  {
+    deadline.tv_sec++;
+    deadline.tv_nsec -= 1000000000L;
+  }
+
+  while (iovcnt > 0)
+  {
+    struct msghdr hdr = {NULL, 0, iov, iovcnt, NULL, 0, 0};
+    ssize_t n;
+
+    if (iov->iov_len == 0)
+    {
+      iov++;
+      iovcnt--;
+      continue;
+    }
+
+    n = sendmsg(client->fd, &hdr, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (n > 0)
+    {
+      total += n;
+      while (iovcnt > 0 && (size_t)n >= iov->iov_len)
+      {
+        n -= iov->iov_len;
+        iov++;
+        iovcnt--;
+      }
+      if (iovcnt > 0)
+      {
+        iov->iov_base = (uint8_t*)iov->iov_base + n;
+        iov->iov_len -= n;
+      }
+      continue;
+    }
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    {
+      struct pollfd pfd = {client->fd, POLLOUT, 0};
+      long left;
+
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      left = (deadline.tv_sec - now.tv_sec) * 1000L + (deadline.tv_nsec - now.tv_nsec) / 1000000L;
+      if (left <= 0)
+      {
+        rtLog_Warn("client %s did not read for %d ms, disconnecting it", client->ident, RTROUTED_SEND_TIMEOUT_MS);
+        shutdown(client->fd, SHUT_RDWR);
+        errno = ETIMEDOUT;
+        return -1;
+      }
+      if (poll(&pfd, 1, (int)left) < 0 && errno != EINTR)
+        return -1;
+      continue;
+    }
+    return -1;
+  }
+  return total;
+}
+
 static rtError
 rtRouted_SendMessage(rtMessageHeader * request_hdr, rtMessage message, rtConnectedClient* skipClient)
 {
@@ -575,10 +654,9 @@ rtRouted_SendMessage(rtMessageHeader * request_hdr, rtMessage message, rtConnect
         {
           rtMessageHeader_Encode(request_hdr, client->send_buffer);
           struct iovec send_vec[] = {{client->send_buffer, request_hdr->header_length}, {(void *)buffer, size}};
-          struct msghdr send_hdr = {NULL, 0, send_vec, 2, NULL, 0, 0};
           do
           {
-            bytes_sent = sendmsg(client->fd, &send_hdr, MSG_NOSIGNAL);
+            bytes_sent = rtRouted_SendToClient(client, send_vec, 2);
             if (bytes_sent == -1)
             {
               if (errno == EBADF)
@@ -783,9 +861,8 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
 
   //rtDebug_PrintBuffer("fwd header", (uint8_t*) buff, n);
   struct iovec send_vec[] = {{subscription->client->send_buffer, new_header.header_length}, {(void *)buff, (size_t)n}};
-  struct msghdr send_hdr = {NULL, 0, send_vec, 2, NULL, 0, 0};
 
-  bytes_sent = sendmsg(subscription->client->fd, &send_hdr, MSG_NOSIGNAL);
+  bytes_sent = rtRouted_SendToClient(subscription->client, send_vec, 2);
   if (bytes_sent == -1)
   {
     if (errno == EBADF)
