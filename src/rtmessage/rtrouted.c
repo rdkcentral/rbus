@@ -896,6 +896,26 @@ static void prep_reply_header_from_request(rtMessageHeader *reply, const rtMessa
 #endif
 }
 
+static rtError
+rtRouted_SendSubscribeResponse(rtConnectedClient* sender, rtMessageHeader* hdr, rtMessage response)
+{
+  rtMessageHeader header;
+  uint8_t* buffer = NULL;
+  uint32_t size = 0;
+
+  prep_reply_header_from_request(&header, hdr);
+  rtMessage_ToByteArray(response, &buffer, &size);
+  header.payload_length = size;
+  rtMessageHeader_Encode(&header, sender->send_buffer);
+
+  struct iovec send_vec[] = {{sender->send_buffer, header.header_length}, {(void *)buffer, size}};
+  struct msghdr send_hdr = {NULL, 0, send_vec, 2, NULL, 0, 0};
+  ssize_t sent = sendmsg(sender->fd, &send_hdr, MSG_NOSIGNAL);
+  rtMessage_FreeByteArray(buffer);
+
+  return sent == -1 ? RT_FAIL : RT_OK;
+}
+
 static void
 rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t const* buff, int n)
 {
@@ -951,6 +971,12 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
           for (i = 0; i < rtVector_Size(gRoutes); i++)
           {
             rtRouteEntry* route = (rtRouteEntry *) rtVector_At(gRoutes, i);
+            if (route->subscription && route->subscription->client == sender &&
+                strstr(expression, ".INBOX.") && strcmp(route->expression, expression) == 0)
+            {
+              route->subscription->id = route_id;
+              break;
+            }
             if (route->subscription && (route->subscription->client == sender) && (route->subscription->id == route_id))
             {
               rc = rtRouted_AddAlias(expression, route);
@@ -1006,9 +1032,7 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
   {
     rtMessage_Create(&response);
     rtMessage_SetInt32(response, "result", rc);
-    rtMessageHeader new_header;
-    prep_reply_header_from_request(&new_header, hdr);
-    if(RT_OK != rtRouted_SendMessage(&new_header, response, NULL))
+    if(RT_OK != rtRouted_SendSubscribeResponse(sender, hdr, response))
       rtLog_Info("%s() Response couldn't be sent.", __func__);
     rtMessage_Release(response);
   }
