@@ -225,6 +225,15 @@ static void* PublishingThreadFunc(void* rec)
         }
     }
     ERROR_CHECK(pthread_mutex_unlock(&sub_rec->mutex));
+    ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
+    bool removed = (sub_find(sub) != sub_rec);
+    ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
+    if(removed && !atomic_load(&sub_rec->external_remove))
+    {
+        /* Self-removal path: detached publisher cleans up its own record. */
+        sub_Free(sub_rec);
+        return NULL;
+    }
     if(duration_complete) {
         /* A remover holding handle_subsMutex sets running=0 and joins us; don't block on the mutex or we deadlock */
         while(pthread_mutex_trylock(&handleInfo->handle_subsMutex) != 0)
@@ -367,29 +376,29 @@ void rbusInterval_RemoveSubscriptionRecord(
         return;
     }
 
+    if(rec && pthread_equal(pthread_self(), rec->thread))
+    {
+        ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
+        rtVector_RemoveItem(gRecord, rec, NULL);
+        ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
+        atomic_store(&rec->running, 0);
+        ERROR_CHECK(pthread_detach(rec->thread));
+        return;
+    }
+
     if(rec)
     {
-        ERROR_CHECK(pthread_mutex_lock(&rec->mutex));
-        rec->running = 0;
+        ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
+        atomic_store(&rec->external_remove, 1);
+        rtVector_RemoveItem(gRecord, rec, NULL);
+        ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
+
+        atomic_store(&rec->running, 0);
         ERROR_CHECK(pthread_cond_signal(&rec->cond));
-        ERROR_CHECK(pthread_mutex_unlock(&rec->mutex));
 
-        /* Join outside gInternalSubMutex to avoid publisher cleanup deadlock. */
+        /* Join without taking rec->mutex to avoid lock inversion with handle_subsMutex paths. */
         ERROR_CHECK(pthread_join(rec->thread, NULL));
-
-        err = pthread_mutex_lock(&gInternalSubMutex);
-        if(err != 0)
-        {
-            RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_lock", err, strerror(err));
-            return;
-        }
-        rtVector_RemoveItem(gRecord, rec, sub_Free);
-        err = pthread_mutex_unlock(&gInternalSubMutex);
-        if(err != 0)
-        {
-            RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_unlock", err, strerror(err));
-            return;
-        }
+        sub_Free(rec);
     }
     else
     {

@@ -22,7 +22,6 @@
 #include <unistd.h>
 #include <string.h>
 #include <signal.h>
-#include <time.h>
 #include "rbus.h"
 #include "rbuscore.h"
 #include "rtLog.h"
@@ -30,33 +29,17 @@
 #define CCSP_CURRENT_SESSION_ID_SIGNAL      "currentSessionIDSignal"
 
 static uint32_t g_counter;
-static uint32_t g_session_seed;
 static int g_current_session_id;
 rbusHandle_t   g_busHandle = 0;
 
 static int sessionManager_generateSessionId(void)
 {
-    uint32_t session_id = 0;
+    ++g_counter;
 
-    if (g_session_seed == 0)
-    {
-        uint32_t seed = (uint32_t)getpid() * 1103515245u;
+    if (g_counter > 0x7fffffffU)
+        g_counter = 1;
 
-        time_t now = time(NULL);
-        if (now != (time_t)-1)
-        {
-            uint64_t t = (uint64_t)now;
-            seed ^= (uint32_t)(t ^ (t >> 32));
-        }
-        g_session_seed = seed;
-    }
-
-    do {
-        ++g_counter;
-        session_id = (g_session_seed + g_counter) & 0x7fffffffU;
-    } while (session_id == 0);
-
-    return (int)session_id;
+    return (int)g_counter;
 }
 
 /* MethodHandler */

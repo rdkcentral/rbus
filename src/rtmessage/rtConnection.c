@@ -1090,7 +1090,6 @@ rtConnection_SendRequestInternal(rtConnection con, uint8_t const* pReq, uint32_t
     if (err != RT_OK)
     {
       ret = err;
-      pthread_mutex_unlock(&con->mutex);
       goto dequeue_and_continue;
     }
     pthread_mutex_unlock(&con->mutex);
@@ -1136,6 +1135,7 @@ rtConnection_SendRequestInternal(rtConnection con, uint8_t const* pReq, uint32_t
         else if(err == RT_NO_CONNECTION)
         {
           ret = err;
+	  pthread_mutex_lock(&con->mutex);
           goto dequeue_and_continue;
         }
         else
@@ -1173,11 +1173,8 @@ rtConnection_SendRequestInternal(rtConnection con, uint8_t const* pReq, uint32_t
       }
     
     }
-    goto dequeue_locked;
 
 dequeue_and_continue:
-    pthread_mutex_lock(&con->mutex);
-dequeue_locked:
     rtList_RemoveItem(con->pending_requests_list, listItem, NULL);
     /* reply may have arrived after we stopped waiting; we still own it */
     if(ret != RT_OK && queue_entry.response)
