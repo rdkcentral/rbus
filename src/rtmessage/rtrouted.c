@@ -1551,7 +1551,36 @@ dispatch:
   rtRoutingTree_GetTopicRoutes(gRoutingTree, clnt->header.topic, &list);
   if(list)
   {
+    rtRouteEntry* internal = NULL;
+    int clear_sender_routes = 0;
+
+    /* A message to a topic of the router itself goes to the router only.
+       Its handler adds and removes routes, possibly on this very list, so
+       the walk below must not go on after it. */
     rtList_GetFront(list, &item);
+    while(item)
+    {
+      rtTreeRoute* treeRoute;
+      rtListItem_GetData(item, (void**)&treeRoute);
+      rtListItem_GetNext(item, &item);
+      route = treeRoute ? (rtRouteEntry*)treeRoute->route : NULL;
+      if(route && route->message_handler == rtRouted_OnMessage)
+      {
+        internal = route;
+        break;
+      }
+    }
+    if(internal)
+    {
+      match_found = 1;
+      internal->message_handler(clnt, &clnt->header, clnt->read_buffer +
+          clnt->header.header_length, clnt->header.payload_length, internal->subscription);
+      item = NULL;
+    }
+    else
+    {
+      rtList_GetFront(list, &item);
+    }
     while(item)
     {
       rtTreeRoute* treeRoute;
@@ -1575,14 +1604,14 @@ dispatch:
           rtLog_Debug("DispatchMessage topic=%s expression=%s", clnt->header.topic, route->expression);
           err = route->message_handler(clnt, &clnt->header, clnt->read_buffer +
               clnt->header.header_length, clnt->header.payload_length, route->subscription);
-          if (err != RT_OK)
-          {
-            if (err == rtErrorFromErrno(EBADF))
-              rtRouted_ClearClientRoutes(clnt);
-          }
+          if (err == rtErrorFromErrno(EBADF))
+            clear_sender_routes = 1;
         }
       }
     }
+    /* Not inside the walk: the sender may own routes of this list. */
+    if (clear_sender_routes)
+      rtRouted_ClearClientRoutes(clnt);
   }
   if (!match_found && (0 == loop_safeguard))
   {
