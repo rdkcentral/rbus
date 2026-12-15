@@ -67,21 +67,34 @@ void rbusObject_Destroy(rtRetainable* r)
 {
     rbusObject_t object = (rbusObject_t)r;
     VERIFY_NULL(object);
-    if(object->name)
-    {
-        free(object->name);
-        object->name = NULL;
-    }
-    if(object->properties)
-    {
-        rbusProperty_Release(object->properties);
-    }
 
-    rbusObject_SetChildren(object, NULL);
-    rbusObject_SetNext(object, NULL);
-    rbusObject_SetParent(object, NULL);
+    /* Free the siblings in a loop. Releasing them through SetNext() takes a
+       stack frame for each one, and the sender of a message decides how
+       many siblings a decoded object has. */
+    while(object)
+    {
+        rbusObject_t next = object->next;
 
-    free(object);
+        object->next = NULL;
+        if(object->name)
+        {
+            free(object->name);
+            object->name = NULL;
+        }
+        if(object->properties)
+        {
+            rbusProperty_Release(object->properties);
+        }
+
+        rbusObject_SetChildren(object, NULL);
+        rbusObject_SetParent(object, NULL);
+
+        free(object);
+
+        object = NULL;
+        if(next && rt_atomic_fetch_sub(&next->retainable.refCount, 1) == 1)
+            object = next;
+    }
 }
 
 void rbusObject_Retain(rbusObject_t object)

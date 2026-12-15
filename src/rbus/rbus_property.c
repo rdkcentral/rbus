@@ -52,20 +52,26 @@ void rbusProperty_Destroy(rtRetainable* r)
     rbusProperty_t property = (rbusProperty_t)r;
     VERIFY_NULL(property);
 
-    if(property->name)
+    /* Free the rest of the list in a loop, not through a recursive release:
+       that takes a stack frame for each property of the list. */
+    while(property)
     {
-        free(property->name);
-        property->name = NULL;
-    }
+        rbusProperty_t next = property->next;
 
-    rbusValue_Release(property->value);
-    if(property->next)
-    {
-        rbusProperty_Release(property->next);
         property->next = NULL;
-    }
+        if(property->name)
+        {
+            free(property->name);
+            property->name = NULL;
+        }
 
-    free(property);
+        rbusValue_Release(property->value);
+        free(property);
+
+        property = NULL;
+        if(next && rt_atomic_fetch_sub(&next->retainable.refCount, 1) == 1)
+            property = next;
+    }
 }
 
 void rbusProperty_Retain(rbusProperty_t property)
