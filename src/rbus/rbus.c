@@ -2630,6 +2630,40 @@ exit:
     }
 }
 
+/* A filter comes from the subscriber. It is kept in the subscription,
+   compared with other filters and written to the subscription cache, and
+   all of these only know how to handle a value of a simple type. Accept
+   only a tree that they can handle. */
+static bool _filter_is_valid(rbusFilter_t filter)
+{
+    rbusValue_t value;
+    rbusValueType_t type;
+
+    if(!filter)
+        return false;
+    switch(rbusFilter_GetType(filter))
+    {
+    case RBUS_FILTER_EXPRESSION_RELATION:
+        if((unsigned)rbusFilter_GetRelationOperator(filter) > RBUS_FILTER_OPERATOR_NOT_EQUAL)
+            return false;
+        value = rbusFilter_GetRelationValue(filter);
+        if(!value)
+            return false;
+        type = rbusValue_GetType(value);
+        return type >= RBUS_BOOLEAN && type <= RBUS_BYTES;
+    case RBUS_FILTER_EXPRESSION_LOGIC:
+        if((unsigned)rbusFilter_GetLogicOperator(filter) > RBUS_FILTER_OPERATOR_NOT)
+            return false;
+        if(!_filter_is_valid(rbusFilter_GetLogicLeft(filter)))
+            return false;
+        if(rbusFilter_GetLogicOperator(filter) == RBUS_FILTER_OPERATOR_NOT)
+            return rbusFilter_GetLogicRight(filter) == NULL;
+        return _filter_is_valid(rbusFilter_GetLogicRight(filter));
+    default:
+        return false;
+    }
+}
+
 static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage request, rbusMessage* response, char const* method)
 {
     const char * sender = NULL;
@@ -2691,6 +2725,11 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
             {
                 RBUSLOG_ERROR("Invalid event_name: %s, Element Table Subscription should end with '.'", event_name);
                 ret = RBUS_ERROR_INVALID_EVENT;
+            }
+            else if(filter && !_filter_is_valid(filter))
+            {
+                RBUSLOG_ERROR("Invalid filter for %s from %s", event_name, sender);
+                ret = RBUS_ERROR_INVALID_INPUT;
             }
 
             int added = strncmp(method, METHOD_SUBSCRIBE, MAX_METHOD_NAME_LENGTH) == 0 ? 1 : 0;
