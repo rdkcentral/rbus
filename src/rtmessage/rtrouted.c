@@ -418,24 +418,31 @@ rtRouted_ClearRoute(rtRouteEntry* route);
 static rtConnectedClient*
 rtRouted_FindInboxOwner(char const* inbox)
 {
-  rtList list = NULL;
-  rtListItem item = NULL;
+  size_t i;
 
   if (!inbox || strstr(inbox, ".INBOX.") == NULL)
     return NULL;
 
-  rtRoutingTree_GetTopicRoutes(gRoutingTree, inbox, &list);
-  if(list)
+  for(i = 0; i < rtVector_Size(gRoutes); ++i)
   {
-    rtList_GetFront(list, &item);
+    rtRouteEntry* route = (rtRouteEntry*)rtVector_At(gRoutes, i);
+    rtList topics = NULL;
+    rtListItem item = NULL;
+
+    if(!route || !route->subscription || !route->subscription->client)
+      continue;
+
+    rtRoutingTree_GetRouteTopics(gRoutingTree, route, &topics);
+    if(!topics)
+      continue;
+
+    rtList_GetFront(topics, &item);
     while(item)
     {
-      rtTreeRoute* treeRoute = NULL;
-      rtRouteEntry* route = NULL;
-      rtListItem_GetData(item, (void**)&treeRoute);
+      rtTreeTopic* topic = NULL;
+      rtListItem_GetData(item, (void**)&topic);
       rtListItem_GetNext(item, &item);
-      route = treeRoute ? treeRoute->route : NULL;
-      if(route && route->subscription && route->subscription->client)
+      if(topic && 0 == strcmp(topic->fullName, inbox))
         return route->subscription->client;
     }
   }
