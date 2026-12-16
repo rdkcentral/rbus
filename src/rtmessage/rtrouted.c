@@ -1946,9 +1946,7 @@ rtRouted_PrepareMarkerDir(void)
         return -1;
       }
       /* a link or not a directory: move it aside below */
-      memset(&st, 0, sizeof(st));
-      if (lstat(RTROUTED_MARKER_DIR, &st) != 0 && errno == ENOENT)
-        continue;
+      rtLog_Warn("%s is a link or not a directory: moving it aside", RTROUTED_MARKER_DIR);
     }
     else
     {
@@ -1970,10 +1968,10 @@ rtRouted_PrepareMarkerDir(void)
         return 0;
       }
       close(fd);
+      rtLog_Warn("%s belongs to uid %u, not %u: moving it aside",
+        RTROUTED_MARKER_DIR, (unsigned)st.st_uid, (unsigned)geteuid());
     }
 
-    rtLog_Warn("%s is not a directory of uid %u (mode %o, uid %u): moving it aside",
-      RTROUTED_MARKER_DIR, (unsigned)geteuid(), (unsigned)st.st_mode, (unsigned)st.st_uid);
     if (mkdtemp(aside) == NULL)
     {
       rtLog_Error("cannot create a directory to move %s to: %s", RTROUTED_MARKER_DIR, strerror(errno));
