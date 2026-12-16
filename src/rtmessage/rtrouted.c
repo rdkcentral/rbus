@@ -542,6 +542,18 @@ rtConnectedClient_Destroy(rtConnectedClient* clnt)
 /* How long the router waits for a client to take a message, in ms. */
 #define RTROUTED_SEND_TIMEOUT_MS 2000
 
+/* Milliseconds from now to the deadline. 0 when the clock fails, so that
+   the caller gives up instead of waiting without a bound. */
+static long
+rtRouted_MsLeft(struct timespec const* deadline)
+{
+  struct timespec now;
+
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+    return 0;
+  return (deadline->tv_sec - now.tv_sec) * 1000L + (deadline->tv_nsec - now.tv_nsec) / 1000000L;
+}
+
 /*
  * Send the whole message to a client. The router has one thread, so it does
  * not block on a client that does not read its socket: it waits at most
@@ -554,9 +566,10 @@ static ssize_t
 rtRouted_SendToClient(rtConnectedClient* client, struct iovec* iov, size_t iovcnt)
 {
   ssize_t total = 0;
-  struct timespec now, deadline;
+  struct timespec deadline;
 
-  clock_gettime(CLOCK_MONOTONIC, &deadline);
+  if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0)
+    return -1;
   deadline.tv_sec += RTROUTED_SEND_TIMEOUT_MS / 1000;
   deadline.tv_nsec += (RTROUTED_SEND_TIMEOUT_MS % 1000) * 1000000L;
   if (deadline.tv_nsec >= 1000000000L)
@@ -569,7 +582,17 @@ rtRouted_SendToClient(rtConnectedClient* client, struct iovec* iov, size_t iovcn
   {
     struct msghdr hdr = {NULL, 0, iov, iovcnt, NULL, 0, 0};
     ssize_t n;
+    long left;
 
+    /* Every way round the loop counts: waits, partial sends and EINTR. */
+    left = rtRouted_MsLeft(&deadline);
+    if (left <= 0)
+    {
+      rtLog_Warn("client %s did not take a message in %d ms, disconnecting it", client->ident, RTROUTED_SEND_TIMEOUT_MS);
+      shutdown(client->fd, SHUT_RDWR);
+      errno = ETIMEDOUT;
+      return -1;
+    }
     if (iov->iov_len == 0)
     {
       iov++;
@@ -599,17 +622,7 @@ rtRouted_SendToClient(rtConnectedClient* client, struct iovec* iov, size_t iovcn
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
     {
       struct pollfd pfd = {client->fd, POLLOUT, 0};
-      long left;
 
-      clock_gettime(CLOCK_MONOTONIC, &now);
-      left = (deadline.tv_sec - now.tv_sec) * 1000L + (deadline.tv_nsec - now.tv_nsec) / 1000000L;
-      if (left <= 0)
-      {
-        rtLog_Warn("client %s did not read for %d ms, disconnecting it", client->ident, RTROUTED_SEND_TIMEOUT_MS);
-        shutdown(client->fd, SHUT_RDWR);
-        errno = ETIMEDOUT;
-        return -1;
-      }
       if (poll(&pfd, 1, (int)left) < 0 && errno != EINTR)
         break;
       continue;
