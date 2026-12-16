@@ -1573,6 +1573,15 @@ dispatch:
     if(internal)
     {
       match_found = 1;
+      STOP_TRACKING_v2();
+#ifdef MSG_ROUNDTRIP_TIME
+      if((clnt->header.flags & rtMessageFlags_Request))
+      {
+        rtTime_Now(&ts);
+        clnt->header.T3 = (uint64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+      }
+#endif
+      rtLog_Debug("DispatchMessage topic=%s expression=%s", clnt->header.topic, internal->expression);
       internal->message_handler(clnt, &clnt->header, clnt->read_buffer +
           clnt->header.header_length, clnt->header.payload_length, internal->subscription);
       item = NULL;
