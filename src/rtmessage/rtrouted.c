@@ -546,7 +546,9 @@ rtConnectedClient_Destroy(rtConnectedClient* clnt)
  * Send the whole message to a client. The router has one thread, so it does
  * not block on a client that does not read its socket: it waits at most
  * RTROUTED_SEND_TIMEOUT_MS, then shuts the connection down. The main loop
- * then sees the end of the stream and removes the client.
+ * then sees the end of the stream and removes the client. It also shuts the
+ * connection down when it gives up on a message that it sent in part: the
+ * next message would be read as the rest of this one.
  */
 static ssize_t
 rtRouted_SendToClient(rtConnectedClient* client, struct iovec* iov, size_t iovcnt)
@@ -609,12 +611,22 @@ rtRouted_SendToClient(rtConnectedClient* client, struct iovec* iov, size_t iovcn
         return -1;
       }
       if (poll(&pfd, 1, (int)left) < 0 && errno != EINTR)
-        return -1;
+        break;
       continue;
     }
-    return -1;
+    break;
   }
-  return total;
+  if (iovcnt == 0)
+    return total;
+  if (total > 0)
+  {
+    int err = errno;
+
+    rtLog_Warn("client %s: send failed after %zd bytes of a message, disconnecting it", client->ident, total);
+    shutdown(client->fd, SHUT_RDWR);
+    errno = err;
+  }
+  return -1;
 }
 
 static rtError
