@@ -493,8 +493,8 @@ int rbusConsumer(rbusGtest_t test, pid_t pid, int runtime)
           }
           else
           {
-            EXPECT_NE(rc, RBUS_ERROR_SUCCESS);
-            if(rc == RBUS_ERROR_SUCCESS)
+            EXPECT_EQ(rc, RBUS_ERROR_INVALID_INPUT);
+            if(rc != RBUS_ERROR_INVALID_INPUT)
               bad = 1;
           }
         }
