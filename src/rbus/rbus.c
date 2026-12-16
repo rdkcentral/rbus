@@ -2808,13 +2808,17 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
 static int _callback_handler(char const* destination, char const* method, rbusMessage request, void* userData, rbusMessage* response, const rtMessageHeader* hdr)
 {
     rbusHandle_t handle = (rbusHandle_t)userData;
+    int result = 0;
 
     RBUSLOG_DEBUG("Received callback for [%s]", destination);
+
+    /* Protect looked-up element nodes through the complete callback. */
+    rbusElement_Lock();
 
     if (!method)
     {
         RBUSLOG_DEBUG("Received Direct Message from some sender for one of the DML:: %s", destination);
-        return 0;
+        goto exit;
     }
 
     if(!strcmp(method, METHOD_GETPARAMETERVALUES))
@@ -2856,14 +2860,17 @@ static int _callback_handler(char const* destination, char const* method, rbusMe
     }
     else if(!strcmp(method, METHOD_RPC))
     {
-        return _method_callback_handler (handle, request, response, hdr);
+        result = _method_callback_handler (handle, request, response, hdr);
+        goto exit;
     }
     else
     {
         RBUSLOG_WARN("unhandled callback for [%s] method!", method);
     }
 
-    return 0;
+exit:
+    rbusElement_Unlock();
+    return result;
 }
 
 /*

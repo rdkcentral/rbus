@@ -108,6 +108,7 @@ void rbusHandleList_ClientDisconnect(char const* clientListener)
     size_t i;
     size_t len;
     VERIFY_NULL(clientListener,return);
+    rbusElement_Lock();
     if(gHandleList)/*this could theoretically be null if advisory event comes in between the time rbus_close calls 
                   rbusHandleList_Remove and rbus_unregisterClientDisconnectHandler*/
     {
@@ -125,6 +126,7 @@ void rbusHandleList_ClientDisconnect(char const* clientListener)
         }
 
     }
+    rbusElement_Unlock();
 }
 
 struct _rbusHandle* rbusHandleList_GetByComponentID(int32_t componentId)
