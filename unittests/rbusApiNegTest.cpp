@@ -1050,21 +1050,21 @@ class rbusMarkerTest : public ::testing::Test
 {
 protected:
   char dir[64];
-  char target[96] = "";
+  std::string target;
 
   void SetUp() override
   {
     snprintf(dir, sizeof(dir), "/tmp/rbus_gtest_marker.XXXXXX");
     ASSERT_NE(mkdtemp(dir), nullptr);
-    snprintf(target, sizeof(target), "%s/target", dir);
+    target = std::string(dir) + "/target";
   }
 
   /* gtest calls it after a failed SetUp() too */
   void TearDown() override
   {
-    if(target[0] == '\0')
+    if(target.empty())
       return;
-    unlink(target);
+    unlink(target.c_str());
     rmdir(dir);
   }
 };
@@ -1095,8 +1095,12 @@ static void markerWrite(char const* path, char const* text)
 
   unlink(path);
   fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
-  ASSERT_GE(fd, 0);
-  ASSERT_EQ(write(fd, text, strlen(text)), (ssize_t)strlen(text));
+  if(fd < 0)
+  {
+    ADD_FAILURE() << "cannot create " << path << ": " << strerror(errno);
+    return;
+  }
+  EXPECT_EQ(write(fd, text, strlen(text)), (ssize_t)strlen(text));
   close(fd);
 }
 
@@ -1139,11 +1143,11 @@ TEST_F(rbusMarkerTest, linkToFile)
 
   ASSERT_GT(id, 0);
   markerName(name, sizeof(name), id);
-  markerWrite(target, "keep");
+  markerWrite(target.c_str(), "keep");
   unlink(name);
-  ASSERT_EQ(symlink(target, name), 0);
+  ASSERT_EQ(symlink(target.c_str(), name), 0);
   markerOpenAndCheck(name);
-  EXPECT_EQ(markerRead(target), "keep");
+  EXPECT_EQ(markerRead(target.c_str()), "keep");
 }
 
 TEST_F(rbusMarkerTest, danglingLink)
@@ -1154,9 +1158,9 @@ TEST_F(rbusMarkerTest, danglingLink)
   ASSERT_GT(id, 0);
   markerName(name, sizeof(name), id);
   unlink(name);
-  ASSERT_EQ(symlink(target, name), 0);
+  ASSERT_EQ(symlink(target.c_str(), name), 0);
   markerOpenAndCheck(name);
-  EXPECT_NE(access(target, F_OK), 0);
+  EXPECT_NE(access(target.c_str(), F_OK), 0);
 }
 
 TEST_F(rbusMarkerTest, fifoWithoutReader)
