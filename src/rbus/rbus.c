@@ -3110,8 +3110,10 @@ rbusError_t rbus_close(rbusHandle_t handle)
 
     if(handleInfo->elementRoot)
     {
+        rbusElement_Lock();
         freeElementNode(handleInfo->elementRoot);
         handleInfo->elementRoot = NULL;
+        rbusElement_Unlock();
     }
 
     if((err = rbus_unregisterObj(handleInfo->componentName)) != RBUSCORE_SUCCESS)
@@ -4568,10 +4570,12 @@ rbusError_t rbusTable_registerRow(
     if (handleInfo->m_handleType != RBUS_HWDL_TYPE_REGULAR)
         return RBUS_ERROR_INVALID_HANDLE;
 
+    rbusElement_Lock();
     rc = snprintf(rowName, RBUS_MAX_NAME_LENGTH, "%s%d", tableName, instNum);
     if(rc < 0 || rc >= RBUS_MAX_NAME_LENGTH)
     {
         RBUSLOG_WARN("invalid table name %s", tableName);
+        rbusElement_Unlock();
         return RBUS_ERROR_INVALID_INPUT;
     }
 
@@ -4581,17 +4585,20 @@ rbusError_t rbusTable_registerRow(
     if(rowInstElem)
     {
         RBUSLOG_WARN("row already exists %s", rowName);
+        rbusElement_Unlock();
         return RBUS_ERROR_INVALID_INPUT;
     }
 
     if(!tableInstElem)
     {
         RBUSLOG_WARN("table does not exist %s", tableName);
+        rbusElement_Unlock();
         return RBUS_ERROR_INVALID_INPUT;
     }
 
     RBUSLOG_DEBUG("register table row %s", rowName);
     registerTableRow(handle, tableInstElem, tableName, aliasName, instNum);
+    rbusElement_Unlock();
     return RBUS_ERROR_SUCCESS;
 }
 
