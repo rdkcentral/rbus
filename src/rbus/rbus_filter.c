@@ -298,7 +298,9 @@ int rbusFilter_Decode(rbusFilter_t* filterOut, rbusBuffer_t const buff)
             return -1;
         if(rbusFilter_Decode(&left, buff) < 0)
             return -1;
-        if(rbusFilter_Decode(&right, buff) < 0)
+        /* rbusFilter_Encode() writes no right side for NOT: it has none. */
+        right = NULL;
+        if(logOp != RBUS_FILTER_OPERATOR_NOT && rbusFilter_Decode(&right, buff) < 0)
         {
             rbusFilter_Release(left);
             return -1;
@@ -306,7 +308,8 @@ int rbusFilter_Decode(rbusFilter_t* filterOut, rbusBuffer_t const buff)
 
         rbusFilter_InitLogic(&filter, logOp, left, right);
         rbusFilter_Release(left);
-        rbusFilter_Release(right);
+        if(right)
+            rbusFilter_Release(right);
     }
     else
     {

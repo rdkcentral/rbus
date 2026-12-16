@@ -2677,6 +2677,7 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
     int32_t interval = 0;
     int32_t duration = 0;
     uint32_t subscriptionId = 0;
+    int hasFilter = 0;
     rbusFilter_t filter = NULL;
     elementNode* el = NULL;
     rbusError_t ret = RBUS_ERROR_SUCCESS;
@@ -2699,7 +2700,6 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
                 rbusMessage_GetMessage(request, &payload);
             if(payload)
             {
-                int hasFilter = 0;
                 rbusMessage_GetInt32(payload, &componentId);
                 rbusMessage_GetInt32(payload, &interval);
                 rbusMessage_GetInt32(payload, &duration);
@@ -2726,7 +2726,10 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
                 RBUSLOG_ERROR("Invalid event_name: %s, Element Table Subscription should end with '.'", event_name);
                 ret = RBUS_ERROR_INVALID_EVENT;
             }
-            else if(filter && !_filter_is_valid(filter))
+            /* A filter of a type that rbusFilter_InitFromMessage() does not
+               know leaves filter NULL: refuse it, not subscribe with no
+               filter. */
+            else if(hasFilter && !_filter_is_valid(filter))
             {
                 RBUSLOG_ERROR("Invalid filter for %s from %s", event_name, sender);
                 ret = RBUS_ERROR_INVALID_INPUT;
