@@ -1044,7 +1044,27 @@ TEST(rbusLogHandler, test1)
    made the directory safe. The marker must end up a regular file, and
    nothing the name pointed to may change. */
 
-#define MARKER_TARGET "/tmp/rbus_gtest_marker_target"
+/* The file a link at the marker name points to. It is made in a private
+   directory of each test, so nothing else can be at its name. */
+class rbusMarkerTest : public ::testing::Test
+{
+protected:
+  char dir[64];
+  char target[96];
+
+  void SetUp() override
+  {
+    snprintf(dir, sizeof(dir), "/tmp/rbus_gtest_marker.XXXXXX");
+    ASSERT_NE(mkdtemp(dir), nullptr);
+    snprintf(target, sizeof(target), "%s/target", dir);
+  }
+
+  void TearDown() override
+  {
+    unlink(target);
+    rmdir(dir);
+  }
+};
 
 /* The component id that the next rbus_open() of this process takes. */
 static int32_t markerNextComponentId(void)
@@ -1065,10 +1085,13 @@ static void markerName(char* name, size_t size, int32_t id)
   snprintf(name, size, "/tmp/.rbus/%d_%d", (int)getpid(), id);
 }
 
+/* Make a new regular file, never through a link or into an old file. */
 static void markerWrite(char const* path, char const* text)
 {
-  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  int fd;
 
+  unlink(path);
+  fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
   ASSERT_GE(fd, 0);
   ASSERT_EQ(write(fd, text, strlen(text)), (ssize_t)strlen(text));
   close(fd);
@@ -1077,7 +1100,7 @@ static void markerWrite(char const* path, char const* text)
 static std::string markerRead(char const* path)
 {
   char buf[64] = {0};
-  int fd = open(path, O_RDONLY);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   ssize_t n;
 
   if(fd < 0)
@@ -1093,46 +1116,45 @@ static void markerOpenAndCheck(char const* name)
 {
   rbusHandle_t handle = NULL;
   struct stat st;
+  rbusError_t rc;
 
   alarm(20); /* a FIFO with no reader must not block rbus_open() */
-  ASSERT_EQ(rbus_open(&handle, "rbusMarkerTest"), RBUS_ERROR_SUCCESS);
+  rc = rbus_open(&handle, "rbusMarkerTest");
   alarm(0);
-  ASSERT_EQ(lstat(name, &st), 0);
+  ASSERT_EQ(rc, RBUS_ERROR_SUCCESS);
+  EXPECT_EQ(lstat(name, &st), 0);
   EXPECT_TRUE(S_ISREG(st.st_mode));
   rbus_close(handle);
 }
 
-TEST(rbusMarkerTest, linkToFile)
+TEST_F(rbusMarkerTest, linkToFile)
 {
   char name[128];
   int32_t id = markerNextComponentId();
 
   ASSERT_GT(id, 0);
   markerName(name, sizeof(name), id);
-  markerWrite(MARKER_TARGET, "keep");
+  markerWrite(target, "keep");
   unlink(name);
-  ASSERT_EQ(symlink(MARKER_TARGET, name), 0);
+  ASSERT_EQ(symlink(target, name), 0);
   markerOpenAndCheck(name);
-  EXPECT_EQ(markerRead(MARKER_TARGET), "keep");
-  unlink(MARKER_TARGET);
+  EXPECT_EQ(markerRead(target), "keep");
 }
 
-TEST(rbusMarkerTest, danglingLink)
+TEST_F(rbusMarkerTest, danglingLink)
 {
   char name[128];
   int32_t id = markerNextComponentId();
 
   ASSERT_GT(id, 0);
   markerName(name, sizeof(name), id);
-  unlink(MARKER_TARGET);
   unlink(name);
-  ASSERT_EQ(symlink(MARKER_TARGET, name), 0);
+  ASSERT_EQ(symlink(target, name), 0);
   markerOpenAndCheck(name);
-  EXPECT_NE(access(MARKER_TARGET, F_OK), 0);
-  unlink(MARKER_TARGET);
+  EXPECT_NE(access(target, F_OK), 0);
 }
 
-TEST(rbusMarkerTest, fifoWithoutReader)
+TEST_F(rbusMarkerTest, fifoWithoutReader)
 {
   char name[128];
   int32_t id = markerNextComponentId();
@@ -1144,7 +1166,7 @@ TEST(rbusMarkerTest, fifoWithoutReader)
   markerOpenAndCheck(name);
 }
 
-TEST(rbusMarkerTest, regularFile)
+TEST_F(rbusMarkerTest, regularFile)
 {
   char name[128];
   int32_t id = markerNextComponentId();
