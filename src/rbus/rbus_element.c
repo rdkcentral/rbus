@@ -37,39 +37,12 @@
     RBUSLOG_ERROR("Error %d:%s running command " #CMD, err, strerror(err)); \
   } \
 }
-#define LOCK() rbusElement_Lock()
-#define UNLOCK() rbusElement_Unlock()
+#define LOCK() ERROR_CHECK(pthread_mutex_lock(&element_mutex))
+#define UNLOCK() ERROR_CHECK(pthread_mutex_unlock(&element_mutex))
 
 elementNode* pruneNode = NULL;
 pthread_mutex_t element_mutex;
 static int mutex_init = 0;
-static pthread_mutex_t element_mutex_init_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static void initializeElementMutex(void)
-{
-    pthread_mutex_lock(&element_mutex_init_lock);
-    if(!mutex_init)
-    {
-        pthread_mutexattr_t attrib;
-        ERROR_CHECK(pthread_mutexattr_init(&attrib));
-        ERROR_CHECK(pthread_mutexattr_settype(&attrib, PTHREAD_MUTEX_RECURSIVE));
-        ERROR_CHECK(pthread_mutex_init(&element_mutex, &attrib));
-        pthread_mutexattr_destroy(&attrib);
-        mutex_init = 1;
-    }
-    pthread_mutex_unlock(&element_mutex_init_lock);
-}
-
-void rbusElement_Lock(void)
-{
-    initializeElementMutex();
-    ERROR_CHECK(pthread_mutex_lock(&element_mutex));
-}
-
-void rbusElement_Unlock(void)
-{
-    ERROR_CHECK(pthread_mutex_unlock(&element_mutex));
-}
 
 //****************************** UTILITY FUNCTIONS ***************************//
 char const* getTypeString(rbusElementType_t type)
@@ -276,6 +249,15 @@ elementNode* insertElement(elementNode* root, rbusDataElement_t* elem)
     elementNode* nextNode = NULL;
     int ret = 0, createChild = 0;
     char buff[RBUS_MAX_NAME_LENGTH];
+    pthread_mutexattr_t attrib;
+
+    if(!mutex_init)
+    {
+       ERROR_CHECK(pthread_mutexattr_init(&attrib));
+       ERROR_CHECK(pthread_mutexattr_settype(&attrib, PTHREAD_MUTEX_RECURSIVE));
+       ERROR_CHECK(pthread_mutex_init(&element_mutex, &attrib));
+       mutex_init = 1;
+    }
 
     if(currentNode == NULL || elem == NULL)
     {
@@ -1249,5 +1231,9 @@ void setPropertyChangeComponent(elementNode* node, char const* componentName)
 
 void rbusElement_mutex_destroy(void)
 {
-        /* Shared by callback guards; keep it valid for the process lifetime. */
+    if(mutex_init)
+    {
+      ERROR_CHECK(pthread_mutex_destroy(&element_mutex));
+      mutex_init = 0;
+    }
 }
