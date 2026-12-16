@@ -1050,7 +1050,7 @@ class rbusMarkerTest : public ::testing::Test
 {
 protected:
   char dir[64];
-  char target[96];
+  char target[96] = "";
 
   void SetUp() override
   {
@@ -1059,8 +1059,11 @@ protected:
     snprintf(target, sizeof(target), "%s/target", dir);
   }
 
+  /* gtest calls it after a failed SetUp() too */
   void TearDown() override
   {
+    if(target[0] == '\0')
+      return;
     unlink(target);
     rmdir(dir);
   }
@@ -1122,8 +1125,10 @@ static void markerOpenAndCheck(char const* name)
   rc = rbus_open(&handle, "rbusMarkerTest");
   alarm(0);
   ASSERT_EQ(rc, RBUS_ERROR_SUCCESS);
-  EXPECT_EQ(lstat(name, &st), 0);
-  EXPECT_TRUE(S_ISREG(st.st_mode));
+  if(lstat(name, &st) == 0)
+    EXPECT_TRUE(S_ISREG(st.st_mode));
+  else
+    ADD_FAILURE() << "no marker at " << name << ": " << strerror(errno);
   rbus_close(handle);
 }
 
