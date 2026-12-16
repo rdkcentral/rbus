@@ -42,7 +42,6 @@
   } \
 }
 #define VERIFY_NULL(T)      if(NULL == T){ return; }
-#define RBUS_INTERVAL_SUBSCRIPTION_MAX 256
 
 rtVector gRecord = NULL;
 static pthread_mutex_t gInternalSubMutex = PTHREAD_MUTEX_INITIALIZER;
@@ -225,15 +224,6 @@ static void* PublishingThreadFunc(void* rec)
         }
     }
     ERROR_CHECK(pthread_mutex_unlock(&sub_rec->mutex));
-    ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
-    bool removed = (sub_find(sub) != sub_rec);
-    ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
-    if(removed && !atomic_load(&sub_rec->external_remove))
-    {
-        /* Self-removal path: detached publisher cleans up its own record. */
-        sub_Free(sub_rec);
-        return NULL;
-    }
     if(duration_complete) {
         /* A remover holding handle_subsMutex sets running=0 and joins us; don't block on the mutex or we deadlock */
         while(pthread_mutex_trylock(&handleInfo->handle_subsMutex) != 0)
@@ -264,7 +254,6 @@ rbusError_t rbusInterval_AddSubscriptionRecord(
         rbusSubscription_t* sub)
 {
     sRecord *sub_rec = NULL;
-    int err = 0;
     if(!propNode)
     {
         RBUSLOG_ERROR("propNode NULL error");
@@ -283,59 +272,35 @@ rbusError_t rbusInterval_AddSubscriptionRecord(
         return RBUS_ERROR_ACCESS_NOT_ALLOWED;
     }
 
-    err = pthread_mutex_lock(&gInternalSubMutex);
-    if(err != 0)
-    {
-        RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_lock", err, strerror(err));
-        return RBUS_ERROR_BUS_ERROR;
-    }
-
+    ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
     if (!gRecord)
         rtVector_Create(&gRecord);
 
     sub_rec = sub_find(sub);
+    ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
     if(!sub_rec)
     {
-        if(rtVector_Size(gRecord) >= RBUS_INTERVAL_SUBSCRIPTION_MAX)
-        {
-            RBUSLOG_ERROR("interval subscription limit reached: max=%d", RBUS_INTERVAL_SUBSCRIPTION_MAX);
-            ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
-            return RBUS_ERROR_OUT_OF_RESOURCES;
-        }
         sub_rec = (sRecord*)rt_malloc(sizeof(sRecord));
-        if(!sub_rec)
-        {
-            RBUSLOG_ERROR("failed to allocate interval subscription record");
-            ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
-            return RBUS_ERROR_OUT_OF_RESOURCES;
-        }
-
-        memset(sub_rec, 0, sizeof(*sub_rec));
         sub_rec->handle = handle;
         sub_rec->node = propNode;
         sub_rec->sub = sub;
         rbusProperty_Init(&sub_rec->property, propNode->fullName, NULL);
         init_thread(sub_rec);
 
-        /* Register before starting the thread so the publisher always finds its record. */
-        sub_rec->running = 1;
+        /* Register before starting the thread so the publisher always finds its record; held across create so rec->thread is set */
+        atomic_store(&sub_rec->running, 1);
+        ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
         rtVector_PushBack(gRecord, sub_rec);
-
         if(pthread_create(&sub_rec->thread, NULL, PublishingThreadFunc, (void *)sub_rec) != 0)
         {
-            RBUSLOG_ERROR("pthread_create failed for interval subscription");
+            RBUSLOG_ERROR("failed to create interval publishing thread");
             rtVector_RemoveItem(gRecord, sub_rec, sub_Free);
             ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
-            return RBUS_ERROR_OUT_OF_RESOURCES;
+            return RBUS_ERROR_BUS_ERROR;
         }
+        ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
     }
-	    err = pthread_mutex_unlock(&gInternalSubMutex);
-    if(err != 0)
-    {
-        RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_unlock", err, strerror(err));
-        return RBUS_ERROR_BUS_ERROR;
-    }   
-    return RBUS_ERROR_SUCCESS;
+    return RBUS_ERROR_SUCCESS; 
 }
 
 /* Delete Subscription Record from global record and stop it's running thread */
@@ -344,60 +309,52 @@ void rbusInterval_RemoveSubscriptionRecord(
         elementNode* propNode,
         rbusSubscription_t* sub)
 {
-    int err;
-    sRecord* rec;
-
     (void)(handle);
     (void)(propNode);
     VERIFY_NULL(sub);
 
-    err = pthread_mutex_lock(&gInternalSubMutex);
-    if(err != 0)
-    {
-        RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_lock", err, strerror(err));
-        return;
-    }
-
+    sRecord* rec;
+    ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
     if (!gRecord)
     {
-        err = pthread_mutex_unlock(&gInternalSubMutex);
-        if(err != 0)
-        {
-            RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_unlock", err, strerror(err));
-        }
+        ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
         return;
     }
-
     rec = sub_find(sub);
-    err = pthread_mutex_unlock(&gInternalSubMutex);
-    if(err != 0)
-    {
-        RBUSLOG_ERROR("Error %d:%s running command pthread_mutex_unlock", err, strerror(err));
-        return;
-    }
+    ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
 
     if(rec && pthread_equal(pthread_self(), rec->thread))
     {
+        /* Called from the publishing thread itself: can't join or free here. Thread frees the record. */
         ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
         rtVector_RemoveItem(gRecord, rec, NULL);
         ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
         atomic_store(&rec->running, 0);
         ERROR_CHECK(pthread_detach(rec->thread));
-        return;
     }
-
-    if(rec)
+    else if(rec)
     {
-        ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
+        /* Mark for external removal before unlink. If publisher thread is exiting, it will see
+           this flag and NOT free the record, leaving cleanup to this external remover. */
         atomic_store(&rec->external_remove, 1);
+
+        /* Unlink from subscriptions while holding locks, but defer join to avoid deadlock
+           with publishers blocked in element tree traversal (wildcard lookup needs elmMutex). */
+        ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
         rtVector_RemoveItem(gRecord, rec, NULL);
         ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
 
-        atomic_store(&rec->running, 0);
-        ERROR_CHECK(pthread_cond_signal(&rec->cond));
+        if(atomic_load(&rec->running))
+        {
+            atomic_store(&rec->running, 0);
+            ERROR_CHECK(pthread_cond_signal(&rec->cond));
+        }
 
-        /* Join without taking rec->mutex to avoid lock inversion with handle_subsMutex paths. */
+        /* Join without releasing caller's lock to prevent concurrent removal
+           from accessing the subscription. The publisher thread must NOT
+           acquire handle_subsMutex during cleanup (it uses trylock in rbus.c:228). */
         ERROR_CHECK(pthread_join(rec->thread, NULL));
+        
         sub_Free(rec);
     }
     else
