@@ -2650,7 +2650,17 @@ static bool _filter_is_valid(rbusFilter_t filter)
         if(!value)
             return false;
         type = rbusValue_GetType(value);
-        return type >= RBUS_BOOLEAN && type <= RBUS_BYTES;
+        if(type < RBUS_BOOLEAN || type > RBUS_BYTES)
+            return false;
+        if(type == RBUS_STRING || type == RBUS_BYTES)
+        {
+            /* The cache writes the length, with the terminator of a string,
+               in 16 bits: a longer value would come back cut. */
+            int len = 0;
+            if(!rbusValue_GetBytes(value, &len) || len < 0 || len > UINT16_MAX)
+                return false;
+        }
+        return true;
     case RBUS_FILTER_EXPRESSION_LOGIC:
         if((unsigned)rbusFilter_GetLogicOperator(filter) > RBUS_FILTER_OPERATOR_NOT)
             return false;
