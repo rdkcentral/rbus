@@ -152,17 +152,6 @@ static void* rbusValueChange_pollingThreadFunc(void *userData)
             break;
         }
 
-        UNLOCK();
-        rbusElement_Lock();
-        LOCK();
-        if(!gVC->running)
-        {
-            UNLOCK();
-            rbusElement_Unlock();
-            LOCK();
-            break;
-        }
-
         for(i=0; i < rtVector_Size(gVC->params); ++i)
         {
             rbusProperty_t property;
@@ -255,10 +244,6 @@ static void* rbusValueChange_pollingThreadFunc(void *userData)
                 rbusProperty_Release(property);
             }
         }
-
-        UNLOCK();
-        rbusElement_Unlock();
-        LOCK();
     }
     UNLOCK();
     RBUSLOG_DEBUG("%s: stop", __FUNCTION__);
