@@ -1911,7 +1911,9 @@ void freeRoute(void* p)
  * links and FIFOs at the names of the markers. Keep only a directory of the
  * broker's user that nobody else can write to. Move anything else aside into
  * a new private directory and make a fresh one. In a sticky /tmp nobody else
- * can rename or remove the directory once it is ours.
+ * can rename or remove the directory once it is ours. Something that another
+ * user swaps in after the check is moved aside too, and the next attempt
+ * checks again.
  *
  * Returns 0 when the directory is safe, -1 otherwise: main() then exits.
  */
@@ -1922,6 +1924,7 @@ rtRouted_PrepareMarkerDir(void)
 
   for (attempt = 0; attempt < 5; attempt++)
   {
+    int fd;
     struct stat st;
     char aside[] = RTROUTED_MARKER_DIR ".old.XXXXXX";
     char target[sizeof(aside) + 8];
@@ -1931,16 +1934,42 @@ rtRouted_PrepareMarkerDir(void)
       rtLog_Error("cannot create directory %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
       return -1;
     }
-    if (lstat(RTROUTED_MARKER_DIR, &st) != 0)
-      continue;
-    if (S_ISDIR(st.st_mode) && st.st_uid == geteuid())
+    /* check and fix the directory through one descriptor, not by its name */
+    fd = open(RTROUTED_MARKER_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
     {
-      if ((st.st_mode & (S_IWGRP | S_IWOTH)) && chmod(RTROUTED_MARKER_DIR, 0755) != 0)
+      if (errno == ENOENT)
+        continue;
+      if (errno != ENOTDIR && errno != ELOOP)
       {
-        rtLog_Error("cannot change the mode of %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
+        rtLog_Error("cannot open %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
         return -1;
       }
-      return 0;
+      /* a link or not a directory: move it aside below */
+      memset(&st, 0, sizeof(st));
+      if (lstat(RTROUTED_MARKER_DIR, &st) != 0 && errno == ENOENT)
+        continue;
+    }
+    else
+    {
+      if (fstat(fd, &st) != 0)
+      {
+        rtLog_Error("cannot stat %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
+        close(fd);
+        return -1;
+      }
+      if (st.st_uid == geteuid())
+      {
+        if ((st.st_mode & (S_IWGRP | S_IWOTH)) && fchmod(fd, 0755) != 0)
+        {
+          rtLog_Error("cannot change the mode of %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
+          close(fd);
+          return -1;
+        }
+        close(fd);
+        return 0;
+      }
+      close(fd);
     }
 
     rtLog_Warn("%s is not a directory of uid %u (mode %o, uid %u): moving it aside",
