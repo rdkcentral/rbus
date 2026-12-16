@@ -488,6 +488,11 @@ TEST(rbusApiValueChangeTest, test2)
   exec_func_test(RBUS_GTEST_FILTER2);
 }
 
+TEST(rbusApiValueChangeTest, test3)
+{
+  exec_func_test(RBUS_GTEST_FILTER3);
+}
+
 TEST(rbusApiIntervalSubTest, test1)
 {
   exec_func_test(RBUS_GTEST_INTERVAL_SUB1);
