@@ -1903,6 +1903,65 @@ void freeRoute(void* p)
 }
 
 
+#define RTROUTED_MARKER_DIR "/tmp/.rbus"
+
+/*
+ * Every component writes a marker file in RTROUTED_MARKER_DIR. A directory
+ * there that another user made before the broker started lets that user put
+ * links and FIFOs at the names of the markers. Keep only a directory of the
+ * broker's user that nobody else can write to. Move anything else aside into
+ * a new private directory and make a fresh one. In a sticky /tmp nobody else
+ * can rename or remove the directory once it is ours.
+ *
+ * Returns 0 when the directory is safe, or when it cannot be made at all
+ * (as before, the components then work without markers), -1 otherwise.
+ */
+static int
+rtRouted_PrepareMarkerDir(void)
+{
+  int attempt;
+
+  for (attempt = 0; attempt < 5; attempt++)
+  {
+    struct stat st;
+    char aside[] = RTROUTED_MARKER_DIR ".old.XXXXXX";
+    char target[sizeof(aside) + 8];
+
+    if (mkdir(RTROUTED_MARKER_DIR, 0755) != 0 && errno != EEXIST)
+    {
+      rtLog_Warn("failed to create directory %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
+      return 0;
+    }
+    if (lstat(RTROUTED_MARKER_DIR, &st) != 0)
+      continue;
+    if (S_ISDIR(st.st_mode) && st.st_uid == geteuid())
+    {
+      if ((st.st_mode & (S_IWGRP | S_IWOTH)) && chmod(RTROUTED_MARKER_DIR, 0755) != 0)
+      {
+        rtLog_Error("cannot change the mode of %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
+        return -1;
+      }
+      return 0;
+    }
+
+    rtLog_Warn("%s is not a directory of uid %u (mode %o, uid %u): moving it aside",
+      RTROUTED_MARKER_DIR, (unsigned)geteuid(), (unsigned)st.st_mode, (unsigned)st.st_uid);
+    if (mkdtemp(aside) == NULL)
+    {
+      rtLog_Error("cannot create a directory to move %s to: %s", RTROUTED_MARKER_DIR, strerror(errno));
+      return -1;
+    }
+    snprintf(target, sizeof(target), "%s/rbus", aside);
+    if (rename(RTROUTED_MARKER_DIR, target) != 0 && errno != ENOENT)
+    {
+      rtLog_Error("cannot move %s to %s: %s", RTROUTED_MARKER_DIR, target, strerror(errno));
+      return -1;
+    }
+    rtLog_Warn("moved the old %s to %s", RTROUTED_MARKER_DIR, target);
+  }
+  return -1;
+}
+
 int main(int argc, char* argv[])
 {
   int c;
@@ -1951,29 +2010,10 @@ int main(int argc, char* argv[])
     rtLog_Warn("another instance of rtrouted is already running");
     exit(12);
   }
-  ret = mkdir("/tmp/.rbus", 0755);
-  if (ret != 0 && errno != EEXIST)
+  if (rtRouted_PrepareMarkerDir() != 0)
   {
-    rtLog_Warn("failed to create directory /tmp/.rbus, errno=%d", errno);
-  }
-  else
-  {
-    /* The components write their files here. A directory that another
-       user made before the broker started lets that user put links in it:
-       take it over. Work on a descriptor, so that the owner cannot put a
-       link at the name between the check and the change. */
-    struct stat st;
-    int dir_fd = open("/tmp/.rbus", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_fd < 0 || fstat(dir_fd, &st) != 0)
-      rtLog_Error("cannot open the directory /tmp/.rbus: %s", strerror(errno));
-    else if (st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH)))
-    {
-      rtLog_Warn("/tmp/.rbus is owned by uid %u mode %o: taking it over", (unsigned)st.st_uid, (unsigned)(st.st_mode & 07777));
-      if (fchown(dir_fd, geteuid(), getegid()) != 0 || fchmod(dir_fd, 0755) != 0)
-        rtLog_Error("cannot take over /tmp/.rbus: %s", strerror(errno));
-    }
-    if (dir_fd >= 0)
-      close(dir_fd);
+    rtLog_Error("cannot make a safe directory %s, exiting", RTROUTED_MARKER_DIR);
+    exit(1);
   }
 #ifdef ENABLE_RDKLOGGER
     rdk_logger_init("/etc/debug.ini");

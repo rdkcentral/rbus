@@ -2993,6 +2993,13 @@ rbusError_t rbus_open(rbusHandle_t* handle, char const* componentName)
        /tmp/.rbus and put a link or a FIFO at this name: do not follow a
        link, do not wait for a FIFO and do not truncate. */
     int fd = open(filename, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    if (fd < 0 && (errno == ELOOP || errno == ENXIO))
+    {
+        /* A link or a FIFO at the name of this marker, left from before the
+           broker made the directory safe: replace it with a regular file. */
+        if (unlink(filename) == 0)
+            fd = open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+    }
     if (fd >= 0)
     {
         RBUSLOG_DEBUG("(%s): %s File created successfully", componentName, filename);
