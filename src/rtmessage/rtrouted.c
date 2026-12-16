@@ -1913,8 +1913,7 @@ void freeRoute(void* p)
  * a new private directory and make a fresh one. In a sticky /tmp nobody else
  * can rename or remove the directory once it is ours.
  *
- * Returns 0 when the directory is safe, or when it cannot be made at all
- * (as before, the components then work without markers), -1 otherwise.
+ * Returns 0 when the directory is safe, -1 otherwise: main() then exits.
  */
 static int
 rtRouted_PrepareMarkerDir(void)
@@ -1929,8 +1928,8 @@ rtRouted_PrepareMarkerDir(void)
 
     if (mkdir(RTROUTED_MARKER_DIR, 0755) != 0 && errno != EEXIST)
     {
-      rtLog_Warn("failed to create directory %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
-      return 0;
+      rtLog_Error("cannot create directory %s: %s", RTROUTED_MARKER_DIR, strerror(errno));
+      return -1;
     }
     if (lstat(RTROUTED_MARKER_DIR, &st) != 0)
       continue;
