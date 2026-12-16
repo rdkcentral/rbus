@@ -418,33 +418,32 @@ rtRouted_ClearRoute(rtRouteEntry* route);
 static rtConnectedClient*
 rtRouted_FindInboxOwner(char const* inbox)
 {
-  size_t i;
+  rtList routes = NULL;
+  rtListItem item = NULL;
 
   if (!inbox || strstr(inbox, ".INBOX.") == NULL)
     return NULL;
 
-  for(i = 0; i < rtVector_Size(gRoutes); ++i)
+  /* Resolve through the routing tree: a numeric instance ID can resolve to
+   * a registered {i} node, even though its literal name is different.
+   */
+  rtRoutingTree_GetTopicRoutes(gRoutingTree, inbox, &routes);
+  if (!routes)
+    return NULL;
+
+  rtList_GetFront(routes, &item);
+  while (item)
   {
-    rtRouteEntry* route = (rtRouteEntry*)rtVector_At(gRoutes, i);
-    rtList topics = NULL;
-    rtListItem item = NULL;
-
-    if(!route || !route->subscription || !route->subscription->client)
+    rtTreeRoute* treeRoute = NULL;
+    rtRouteEntry* route = NULL;
+    rtListItem_GetData(item, (void**)&treeRoute);
+    rtListItem_GetNext(item, &item);
+    if (!treeRoute)
       continue;
 
-    rtRoutingTree_GetRouteTopics(gRoutingTree, route, &topics);
-    if(!topics)
-      continue;
-
-    rtList_GetFront(topics, &item);
-    while(item)
-    {
-      rtTreeTopic* topic = NULL;
-      rtListItem_GetData(item, (void**)&topic);
-      rtListItem_GetNext(item, &item);
-      if(topic && 0 == strcmp(topic->fullName, inbox))
-        return route->subscription->client;
-    }
+    route = (rtRouteEntry*)treeRoute->route;
+    if (route && route->subscription && route->subscription->client)
+      return route->subscription->client;
   }
 
   return NULL;
@@ -457,12 +456,6 @@ rtRouted_AddRoute(rtRouteMessageHandler handler, char const* exp, rtSubscription
 
   if (strstr(exp, ".INBOX."))
   {
-    size_t exp_len = strlen(exp);
-    if(exp_len && exp[exp_len - 1] == '.')
-    {
-      free(subscription);
-      return RT_ERROR_INVALID_ARG;
-    }
     rtConnectedClient* owner = rtRouted_FindInboxOwner(exp);
     if (owner && owner != subscription->client)
     {
@@ -777,8 +770,7 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
       rtLog_Warn("Rejecting request forward without bound sender inbox");
       return RT_FAIL;
     }
-    if (!rtRouted_FindInboxOwner(sender->inbox) ||
-        rtRouted_FindInboxOwner(sender->inbox) != sender)
+    if (rtRouted_FindInboxOwner(sender->inbox) != sender)
     {
       rtLog_Warn("Rejecting request with non-owned sender inbox %s", sender->inbox);
       return RT_FAIL;
@@ -942,9 +934,7 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
     {
       if(1 == add_subscrption)
       {
-        if (strstr(expression, ".INBOX.") && expression[strlen(expression) - 1] == '.')
-          rc = RT_ERROR_INVALID_ARG;
-        if (rc == RT_OK && strstr(expression, ".INBOX."))
+        if (strstr(expression, ".INBOX."))
         {
           rtConnectedClient* owner = rtRouted_FindInboxOwner(expression);
           if (owner && owner != sender)
@@ -1054,7 +1044,7 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
 
   if (RT_OK != rtMessage_GetString(m, "inbox", &inbox) || !inbox || inbox[0] == '\0' ||
       validate_string(inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH) != 0 ||
-      NULL == strstr(inbox, ".INBOX.") || inbox[strlen(inbox) - 1] == '.')
+      NULL == strstr(inbox, ".INBOX."))
   {
     rtLog_Warn("Bad Hello message: invalid inbox from %s", sender ? sender->ident : "unknown");
     rtMessage_Release(m);
@@ -1089,7 +1079,11 @@ rtRouted_OnMessageHello(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   rc = rtRouted_AddRoute(rtRouted_ForwardMessage, inbox, subscription);
   if (rc == RT_OK)
   {
-    rtString_Copy(sender->inbox, inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+     if (sender->inbox[0] == '\0')
+     {
+       rtString_Copy(sender->inbox, inbox, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+       rtRouted_SendAdvisoryMessage(sender, rtAdviseClientConnect);
+     }
   }
   else
   {
@@ -2068,7 +2062,7 @@ static FILE* rtrouted_open_pid_file(const char* path)
 {
   int fd;
   struct stat st;
-  int flags = O_WRONLY | O_CREAT | O_CLOEXEC | O_NONBLOCK;
+  int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NONBLOCK;
 
 #ifdef O_NOFOLLOW
   flags |= O_NOFOLLOW;
@@ -2081,10 +2075,16 @@ static FILE* rtrouted_open_pid_file(const char* path)
     return NULL;
   }
 
-  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-     st.st_uid != geteuid() || st.st_nlink != 1)
+  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
   {
-    rtLog_Warn("refusing to use unsafe pid file %s", path);
+    rtLog_Warn("refusing to use non-regular pid file %s", path);
+    close(fd);
+    return NULL;
+  }
+
+  if(fchmod(fd, 0600) != 0)
+  {
+    rtLog_Warn("failed to secure pid file permissions %s: %s", path, strerror(errno));
     close(fd);
     return NULL;
   }
@@ -2139,12 +2139,6 @@ int main(int argc, char* argv[])
   {
     rtLog_Warn("another instance of rtrouted is already running");
     exit(12);
-  }
-  if (retval != 0 || fchmod(fd, 0600) != 0 || ftruncate(fd, 0) != 0)
-  {
-    rtLog_Warn("failed to secure and initialize pid file: %s", strerror(errno));
-    fclose(pid_file);
-    return EXIT_FAILURE;
   }
   ret = mkdir("/tmp/.rbus", 0755);
   if (ret != 0 && errno != EEXIST)
