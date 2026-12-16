@@ -6294,7 +6294,7 @@ rbusError_t rbusMethod_InvokeInternal(
     if(decodeError != RBUS_ERROR_SUCCESS)
     {
         rbusMessage_Release(response);
-        return decodeError;
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
     }
 
     if(legacyRetCode > RBUS_LEGACY_ERR_SUCCESS)
