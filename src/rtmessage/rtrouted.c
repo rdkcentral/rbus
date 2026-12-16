@@ -1512,6 +1512,37 @@ rtRouted_OnMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t cons
   return RT_OK;
 }
 
+/* The topics that rtRouted_OnMessage() handles. */
+static char const* const kRouterTopics[] =
+{
+  "_RTROUTED.INBOX.SUBSCRIBE",
+  "_RTROUTED.INBOX.HELLO",
+  RTM_DISCOVER_WILDCARD_DESTINATIONS,
+  RTM_DISCOVER_REGISTERED_COMPONENTS,
+  RTM_DISCOVER_OBJECT_ELEMENTS,
+  RTM_DISCOVER_ELEMENT_OBJECTS,
+  RTROUTER_DIAG_DESTINATION,
+#ifdef WITH_SPAKE2
+  RTROUTED_KEY_EXCHANGE,
+#endif
+#ifdef MSG_ROUNDTRIP_TIME
+  RTROUTED_TRANSACTION_TIME_INFO,
+#endif
+};
+
+static int
+rtRouted_IsRouterTopic(char const* topic)
+{
+  size_t i;
+
+  for (i = 0; i < sizeof(kRouterTopics) / sizeof(kRouterTopics[0]); i++)
+  {
+    if (strcmp(topic, kRouterTopics[i]) == 0)
+      return 1;
+  }
+  return 0;
+}
+
 static void
 rtConnectedClient_Init(rtConnectedClient* clnt, int fd, struct sockaddr_storage* remote_endpoint)
 {
@@ -1556,8 +1587,12 @@ dispatch:
 
     /* A message to a topic of the router itself goes to the router only.
        Its handler adds and removes routes, possibly on this very list, so
-       the walk below must not go on after it. */
-    rtList_GetFront(list, &item);
+       the walk below must not go on after it. Other topics, such as
+       "_RTROUTED.INBOX." that also matches the inboxes of clients, take
+       the walk: the router's handler does nothing for them. */
+    item = NULL;
+    if(rtRouted_IsRouterTopic(clnt->header.topic))
+      rtList_GetFront(list, &item);
     while(item)
     {
       rtTreeRoute* treeRoute;
