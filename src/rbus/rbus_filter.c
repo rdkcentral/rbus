@@ -71,7 +71,9 @@ void rbusFilter_InitLogic(rbusFilter_t* filter, rbusFilter_LogicOperator_t op, r
     (*filter)->type = RBUS_FILTER_EXPRESSION_LOGIC;
     (*filter)->e.logic.op = op;
     (*filter)->e.logic.left = left;
-    (*filter)->e.logic.right = right;
+    /* NOT has only the left side. The message and the cache carry no right
+       side for it, so a filter that went through them must compare equal. */
+    (*filter)->e.logic.right = op == RBUS_FILTER_OPERATOR_NOT ? NULL : right;
     (*filter)->retainable.refCount = 1;
 
     if((*filter)->e.logic.left)
@@ -230,7 +232,8 @@ void rbusFilter_Encode(rbusFilter_t filter, rbusBuffer_t buff)
     {
         rbusBuffer_WriteUInt32TLV(buff, filter->e.logic.op);
         rbusFilter_Encode(filter->e.logic.left, buff);
-        rbusFilter_Encode(filter->e.logic.right, buff);
+        if(filter->e.logic.op != RBUS_FILTER_OPERATOR_NOT)
+            rbusFilter_Encode(filter->e.logic.right, buff);
     }
 }
 
@@ -298,7 +301,7 @@ int rbusFilter_Decode(rbusFilter_t* filterOut, rbusBuffer_t const buff)
             return -1;
         if(rbusFilter_Decode(&left, buff) < 0)
             return -1;
-        /* rbusFilter_Encode() writes no right side for NOT: it has none. */
+        /* NOT has no right side: rbusFilter_Encode() writes none. */
         right = NULL;
         if(logOp != RBUS_FILTER_OPERATOR_NOT && rbusFilter_Decode(&right, buff) < 0)
         {

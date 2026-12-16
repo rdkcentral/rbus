@@ -124,7 +124,7 @@ void rbusFilter_InitRelation(
  *  @param  left        The left side of the equation
  *                      If op is RBUS_FILTER_OPERATOR_NOT then only the left filter will be notted
  *  @param  right       The right side of the equation
- *                      If op is RBUS_FILTER_OPERATOR_NOT the right should be NULL.
+ *                      If op is RBUS_FILTER_OPERATOR_NOT the right should be NULL. It is ignored.
  */
 void rbusFilter_InitLogic(
     rbusFilter_t* filter,
