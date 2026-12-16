@@ -249,6 +249,8 @@ static void* PublishingThreadFunc(void* rec)
         }
         ERROR_CHECK(pthread_mutex_lock(&gInternalSubMutex));
         rbusSubscriptions_removeSubscription(handleInfo->subscriptions, sub);
+        /* This thread removes its own record; detach it before freeing the record. */
+        ERROR_CHECK(pthread_detach(sub_rec->thread));
         rtVector_RemoveItem(gRecord, sub_rec, sub_Free);
         ERROR_CHECK(pthread_mutex_unlock(&gInternalSubMutex));
         ERROR_CHECK(pthread_mutex_unlock(&handleInfo->handle_subsMutex));
