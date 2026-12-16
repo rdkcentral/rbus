@@ -69,7 +69,7 @@ void rbusProperty_Destroy(rtRetainable* r)
         free(property);
 
         property = NULL;
-        if(next && rt_atomic_fetch_sub(&next->retainable.refCount, 1) == 1)
+        if(next && rtRetainable_releaseLast(&next->retainable))
             property = next;
     }
 }

@@ -92,7 +92,7 @@ void rbusObject_Destroy(rtRetainable* r)
         free(object);
 
         object = NULL;
-        if(next && rt_atomic_fetch_sub(&next->retainable.refCount, 1) == 1)
+        if(next && rtRetainable_releaseLast(&next->retainable))
             object = next;
     }
 }

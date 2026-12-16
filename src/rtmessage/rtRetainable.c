@@ -33,3 +33,8 @@ void rtRetainable_releaseInternal(rtRetainable* r, void (*destructor)(rtRetainab
         destructor(r);
     }
 }
+
+int rtRetainable_releaseLast(rtRetainable* r)
+{
+    return rt_atomic_fetch_sub(&r->refCount, 1) == 1;
+}
