@@ -1096,9 +1096,9 @@ void testValue_ToString_bytes_buffer()
     rbusValue_t v;
     char* s;
     uint8_t bytes[3] = { 0x01, 0x02, 0xAB };
-    /* capacity, expected text; hex text is "0102AB" (6 chars + NUL = 7 bytes) */
+    /* capacity, expected text; hex text is "0102AB" (6 chars + NUL = 7 bytes); only whole hex pairs are written */
     struct { size_t cap; const char* want; } t[] = {
-        { 0, "" }, { 1, "" }, { 2, "0" }, { 3, "01" }, { 4, "010" }, { 5, "0102" }, { 6, "0102A" }, { 7, "0102AB" }, { 64, "0102AB" }
+        { 0, "" }, { 1, "" }, { 2, "" }, { 3, "01" }, { 4, "01" }, { 5, "0102" }, { 6, "0102" }, { 7, "0102AB" }, { 64, "0102AB" }
     };
     size_t i;
 
@@ -1122,9 +1122,13 @@ void testValue_ToString_bytes_buffer()
                 guardOk = 0;
         TEST(guardOk);
         if(cap > 0)
+        {
             TEST(!strcmp(area, t[i].want));               /* truncated text, NUL terminated */
+        }
         else
+        {
             TEST(area[0] == 0x7E);                        /* capacity 0: nothing written */
+        }
     }
 
     /* NULL STRING / NULL BYTES values: no crash, NULL result, with an allocated and a caller buffer */
