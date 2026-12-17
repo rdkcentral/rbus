@@ -947,14 +947,14 @@ void execute_discover_component_cmd(int argc, char* argv[])
     char **pComponentNames = NULL;
     char const* pElementNames[RBUS_CLI_MAX_PARAM] = {0, 0};
 
-    if (!verify_rbus_open())
-        return;
-
     if (elementCnt > RBUS_CLI_MAX_PARAM)
     {
         printf ("Too many elements: a maximum of %d is allowed\r\n", RBUS_CLI_MAX_PARAM);
         return;
     }
+
+    if (!verify_rbus_open())
+        return;
 
     for (index = 0, i = 2; index < elementCnt; index++, i++)
     {
