@@ -370,8 +370,10 @@ nohup ./install/usr/bin/rtrouted -f -l DEBUG > /tmp/rtrouted_log.txt &   # route
 cd build/rbus                                                 # gtest must run from here (see below)
 nohup ./src/session_manager/rbus_session_mgr &                # session-manager tests need it
 sleep 1                                                       # let both daemons come up
-./unittests/rbus_gtest.bin
+test_status=0
+./unittests/rbus_gtest.bin || test_status=$?
 killall -15 rbus_session_mgr; cd - && ./install/usr/bin/rtrouted_diag shutdown
+(exit "$test_status")
 ```
 
 Run `rbus_gtest.bin` from `build/rbus`: desktop fixtures start helpers by relative path (`./unittests/rbus_test_server`, `./unittests/rbus_event_server`), and the session tests fail unless `rbus_session_mgr` is running.
