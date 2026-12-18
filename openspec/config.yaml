@@ -7,7 +7,8 @@ context: |
   Do not add new third-party dependencies (beyond cJSON, msgpack, linenoise, rdklogger) without maintainer approval.
   The public API in include/*.h (librbus.so) is strictly ABI and API stable: do not change existing function signatures, struct layouts, enum values or behavior; only add new things.
   The rtMessage/rtrouted wire protocol must stay backward compatible across rbus versions, because components built against different rbus versions can run on the same device.
-  Public APIs and callbacks can be called from multiple threads at once; every change must define and keep its locking and thread-safety rules.
+  The rbus_* APIs in include/rbus.h and their callbacks can be called from multiple threads at once; every change must define and keep its locking and thread-safety rules.
+  Exception: the rbusValue_t, rbusProperty_t and rbusObject_t APIs (include/rbus_value.h, rbus_property.h, rbus_object.h) are documented as not thread-safe; callers must synchronize access to a shared instance, and designs must not assume otherwise.
   Treat all data received over the bus as untrusted: validate lengths, types, NULLs and bounds before use.
 
 # Per-artifact rules
@@ -20,7 +21,8 @@ rules:
     - State the impact on embedded resources (memory, threads, CPU, binary size)
     - State the security impact (new untrusted-input paths, privilege or access changes), or "none"
   specs:
-    - For each requirement, include scenarios for error results, naming the exact rbusError_t / rtError code returned
+    - For each requirement on an API that returns rbusError_t or rtError, include scenarios for error results, naming the exact code returned
+    - For APIs that return void, a pointer or a bool (e.g. rbusValue_SetString, rbusValue_SetBytes), specify the observable failure behavior instead (returned NULL/false, resulting value or state, no crash)
     - Include scenarios for invalid or untrusted input (NULL, oversized, malformed or wrong-type data)
     - Include concurrency scenarios where relevant (calls from multiple threads, unsubscribe during a callback, provider exit while calls are in flight)
     - Include scenarios for timeouts and for rtrouted or the provider being unavailable

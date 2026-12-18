@@ -18,7 +18,7 @@ Generates `reviews/PR-<number>-REVIEW.md` (or `reviews/local-<branch>-REVIEW.md`
 - **OpenSpec compliance table**: each rule in `openspec/config.yaml` (ABI stability, wire compatibility, untrusted input, locking, dependencies, footprint, conventions, tests, Doxygen, error codes) marked ✅ / ⚠️ / ❌ with file:line evidence
 - **Coverity defects** taken from `rdkcmf-jenkins` "Coverity Issue" PR comments
 - **Module map** for rbus layers (public API, wire protocol, rtrouted, rbus, rbuscore, rtmessage utilities, session manager, rbuscli, tests, build)
-- **Memory and thread safety** checks using rbus terms: rbusValue/Object/Property/Filter Retain/Release, `gMutex`, per-handle and per-element mutexes, callback/thread-pool/value-change/async-subscribe threads
+- **Memory and thread safety** checks using rbus terms: rbusValue/Object/Property/Filter Retain/Release, `gMutex`, per-handle and per-element mutexes, rtConnection reader and callback threads, `rbusMethod_InvokeAsync`, value-change, async-subscribe and interval threads
 - **Known pitfalls** (P1–P18), each tied to a merged rbus fix (#547, #533, #512, #549, #511, #462, …)
 - **Risk level** (LOW / MEDIUM / HIGH / CRITICAL). Any ABI or wire break makes it CRITICAL
 - **Mermaid change tree** and **MUST / SHOULD / CONSIDER** recommendations

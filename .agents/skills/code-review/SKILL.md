@@ -72,7 +72,7 @@ Parse hunks into added, removed and modified behavior. For non-trivial hunks, re
 | `.github/workflows/*` | CI | Medium |
 | `openspec/*`, `docs/*`, `*.md` | Specs / docs | Low |
 
-Raise criticality when a lower-tier file sits on a hot path (e.g. `rtThreadPool.c`, `rtRetainable.c`).
+Raise criticality when a lower-tier file sits on a hot path (e.g. `rtRetainable.c`, `rtList.c`).
 
 ### Step 4: OpenSpec Rules Gate (always run)
 
@@ -83,13 +83,13 @@ Raise criticality when a lower-tier file sits on a hot path (e.g. `rtThreadPool.
 | R1 | Public API in `include/*.h` is strictly ABI and API stable; additions only | No changed function signatures, struct field order/size/type, enum values or ordering, macro values, or documented behavior. New enum values only appended. New functions are additive and exported. Behavior changes behind existing APIs count as breaks. |
 | R2 | rtMessage/rtrouted wire protocol stays backward compatible | No changes to header layout (`rtMessageHeader`), encoding (`rtEncoder`), field names/types read by peers, or routing/inbox topic names (e.g. `_RTROUTED.*`). New fields must be optional and ignored by old peers, and new code must tolerate their absence. The design must explain old↔new interop. |
 | R3 | Data received over the bus is untrusted | Every decoded length, count, type tag and string is validated before use. Check for NUL termination, integer overflow in `count * sizeof(...)`, negative sizes, and NULL from `rbusMessage_Get*`/`rtMessage_Get*`. Also check that return codes of decode calls are checked. |
-| R4 | Public APIs and callbacks run on multiple threads; every change defines and keeps its locking rules | Which locks are taken, in what order, and on which thread each callback runs. No new unprotected shared state. See Step 5b. |
+| R4 | `rbus_*` APIs in `include/rbus.h` and their callbacks run on multiple threads; every change defines and keeps its locking rules. Exception: the rbusValue/rbusProperty/rbusObject APIs are documented as not thread-safe | Which locks are taken, in what order, and on which thread each callback runs. No new unprotected shared state. No rbusValue_t/rbusProperty_t/rbusObject_t instance shared across threads without caller synchronization. See Step 5b. |
 | R5 | No new third-party dependencies beyond cJSON, msgpack, linenoise, rdklogger | New `find_package`, `target_link_libraries`, `#include` of external headers, or vendored code. |
 | R6 | Embedded footprint: memory, CPU, thread count, binary size | New threads, unbounded queues/lists/caches, polling loops, large stack buffers, and allocations on hot paths. |
 | R7 | Match surrounding conventions; build clean under `-Wall -Wextra -Werror` | Logging uses `RBUSLOG_*` in `src/rbus`, `RBUSCORELOG_*` in `src/core`, `rtLog_*` in `src/rtmessage`. Error handling and naming match neighboring code. No new warnings (`-Werror` is set in the top-level `CMakeLists.txt` for Debug and Release). |
 | R8 | Tests: gtest in `unittests/` for each behavior change; `test/` apps or `sampleapps/` when observable behavior changes; ASan and Valgrind clean | New or updated cases in `unittests/*.cpp`. Negative, untrusted-input and concurrency scenarios covered. Test provider/consumer updated where relevant. CI ASan/Valgrind status. |
 | R9 | Doxygen in `include/*.h` and `docs/` updated; rbuscli extended when public API grows | New or changed public functions have `@brief/@param/@return`, thread-safety and ownership notes. `utils/rbuscli/rbuscli.c` covers new APIs. |
-| R10 | Specific `rbusError_t` / `rtError` codes for errors | New error paths return a specific, documented code (not blanket `RBUS_ERROR_BUS_ERROR` / `RT_ERROR`). The `rtError`→`rbusError_t` mapping (`rbusCoreError_to_rbusError` in `src/rbus/rbus.c`) stays consistent. |
+| R10 | Specific `rbusError_t` / `rtError` codes for errors, where the API returns one | In APIs that return `rbusError_t` / `rtError`, new error paths return a specific, documented code (not blanket `RBUS_ERROR_BUS_ERROR` / `RT_ERROR`), and the `rtError`→`rbusError_t` mapping (`rbusCoreError_to_rbusError` in `src/rbus/rbus.c`) stays consistent. For void, pointer or bool APIs (e.g. `rbusValue_SetString`, `rbusValue_SetBytes`), the failure behavior is defined and observable instead (returned NULL/false, resulting value or state, no crash). |
 
 **Severity mapping:** R1/R2 violations are **MUST FIX** (and push risk to CRITICAL). R3/R4 violations with a concrete failure scenario are **MUST FIX**. All other ❌ are at least **SHOULD FIX**. Treat ⚠️ items as questions for the author.
 
@@ -104,14 +104,15 @@ If the PR adds or edits `openspec/changes/**`, mention it under Cross-Cutting Co
 - **Allocations**: return values of `malloc`/`calloc`/`realloc`/`strdup`/`rt_try_malloc` are checked. `realloc` goes through a temp pointer. Multiplications are overflow-checked (`(size_t)n * sizeof(T)`), and signed counts from the wire are checked for `< 0`.
 - **Strings and buffers**: no `strcpy`/`sprintf`/`strcat`/`gets`. `snprintf` return is checked for truncation where it matters. Fixed buffers sized with `sizeof`, and bus strings are not assumed NUL-terminated.
 - **Error-path cleanup**: single-exit `goto` cleanup in reverse order is the norm in `src/rbus` and `src/core`. Check for leaks in `goto exit` branches.
-- **Lifetime across threads**: objects freed while another thread (callback, interval publisher, async-subscribe retrier, thread-pool worker) may still hold a pointer.
+- **Lifetime across threads**: objects freed while another thread (rtConnection reader or callback thread, `rbusMethod_InvokeAsync` thread, interval publisher, async-subscribe retrier) may still hold a pointer.
 
 #### 5b. Thread safety
 
 Know the threads (see `docs/README.md` › Threading Model):
 - **Caller threads** running `rbus_open`, `rbus_get`, `rbus_set`, `rbus_close`, `rbus_regDataElements`, …
-- **rtConnection callback thread** (one per connection, `rtConnection.c`) that reads the socket and dispatches handlers. Provider get/set/method handlers and event callbacks run here unless dispatched to the pool.
-- **`rtThreadPool` workers** for async method responses and subscription deliveries.
+- **rtConnection reader thread** (`rtConnection_ReaderThread`, one per connection). It reads the socket and completes the responses that threads blocked in `rtConnection_SendRequest` are waiting for. Listener messages are queued (`callback_message_list`) for the callback thread. It must never run user callbacks or block.
+- **rtConnection callback thread** (`rtConnection_CallbackThread`, one per connection). It drains the callback queue and runs listener callbacks: provider get/set/method handlers and event callbacks. It may block, and because the reader thread is separate, a callback can issue `rtConnection_SendRequest` without deadlocking itself (RDKB-26837 comment in `rtConnection.c`). A slow callback still matters: once more than `MAX_ALLOWED_MESSAGES` are queued, the reader drops new incoming requests and logs `PROVIDER_NOT_RESPONDING`.
+- **Async method threads**: one detached thread per `rbusMethod_InvokeAsync` call (`rbus.c`), which runs the request and the user's async callback. Note that `rtThreadPool` is built into librtMessage but not used by rbus.
 - **Value-change detector thread** (`rbus_valuechange.c`, 2000 ms poll).
 - **Async-subscribe retrier thread** (`rbus_asyncsubscribe.c`).
 - **Interval-subscription publisher threads** (`rbus_intervalsubscription.c`).
@@ -126,8 +127,10 @@ Know the locks:
 
 Check:
 - Shared state read **and** written under the same lock (Coverity `MISSING_LOCK` is the most common finding class in rbus).
+- The `rbusValue_*`, `rbusProperty_*` and `rbusObject_*` APIs are not thread-safe (`include/rbus_value.h`, `rbus_property.h`, `rbus_object.h`). Flag new code that shares one instance across threads (e.g. a provider cache read from the callback thread and written from another thread) without caller synchronization.
 - Lock ordering stays consistent with existing paths. Look for new nested acquisitions, especially `gMutex` together with handle or element locks.
-- No blocking work (bus round trips, `pthread_join`, sleeps) while holding a lock that the callback thread or a worker also needs. Joining a thread that may be blocked on the lock you hold is a deadlock (see `trylock` handling in `rbus_intervalsubscription.c`).
+- Nothing new runs on, or blocks, the reader thread. If it stalls, no `rtConnection_SendRequest` response is delivered and every waiting caller times out.
+- No blocking work (bus round trips, `pthread_join`, sleeps) while holding a lock that the callback thread or another rbus thread also needs. Joining a thread that may be blocked on the lock you hold is a deadlock (see `trylock` handling in `rbus_intervalsubscription.c`).
 - Re-entrancy: callbacks that call back into rbus (`rbus_close`, `rbus_unsubscribe`, `rbus_open`) from the callback thread.
 - Required concurrency scenarios: unsubscribe during a callback, `rbus_close` from another thread while a callback runs, provider exit while calls are in flight, and an rtrouted restart/reconnect.
 - Condition variables wait in a predicate loop. Thread create/join/detach is balanced, and mutexes are initialized and destroyed (`ERROR_CHECK(pthread_mutex_init/destroy)` pattern).
@@ -161,7 +164,7 @@ Check:
 #### 5g. Tests (`unittests/*.cpp`, `test/*`, `sampleapps/*`)
 
 - Every behavior change has a gtest case. Bug fixes have a regression test.
-- Negative tests cover NULL, oversized, malformed and wrong-type input, with exact error codes asserted.
+- Negative tests cover NULL, oversized, malformed and wrong-type input. They assert the exact error code where the API returns one, and the observable result otherwise (returned NULL/false, resulting value or state).
 - Tests are deterministic (no bare `sleep` races). They release every rbus object they create (Valgrind runs the test apps).
 - New test binaries are wired into CMake and, if needed, the CI workflows.
 
@@ -355,17 +358,25 @@ The planned `quality-checker` skill is not available yet. Until it is, point the
 
 **CI workflows** (`.github/workflows/`): `unit_tests.yml`, `address-sanitizer.yml`, `valgrind-test.yml`.
 
-**Local run** (Linux or the dev container in `.devcontainer/`):
+**Local run** (Linux or the dev container in `.devcontainer/`). These are the same steps as `unit_tests.yml`, run from the repo root:
 
 ```bash
-cmake -S . -B build -DBUILD_FOR_DESKTOP=ON -DENABLE_UNIT_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_INSTALL_PREFIX=$PWD/install/usr          # add -DENABLE_ADDRESS_SANITIZER=ON for ASan
-cmake --build build && cmake --install build
+cmake -S . -B build/rbus -DBUILD_FOR_DESKTOP=ON -DENABLE_UNIT_TESTING=ON -DCMAKE_BUILD_TYPE=Debug \
+      -DCMAKE_INSTALL_PREFIX=$PWD/install/usr                 # add -DENABLE_ADDRESS_SANITIZER=ON for ASan
+make -C build/rbus && make -C build/rbus install
 export LD_LIBRARY_PATH=$PWD/install/usr/lib
-./install/usr/bin/rtrouted -f -l DEBUG &               # router must be running
-./build/unittests/rbus_gtest.bin                       # gtest suite
-valgrind --leak-check=full ./install/usr/bin/rbusTestProvider &   # then rbusTestConsumer -a
+export RT_LOG_LEVEL=info
+nohup ./install/usr/bin/rtrouted -f -l DEBUG > /tmp/rtrouted_log.txt &   # router must be running
+cd build/rbus                                                 # gtest must run from here (see below)
+nohup ./src/session_manager/rbus_session_mgr &                # session-manager tests need it
+sleep 1                                                       # let both daemons come up
+./unittests/rbus_gtest.bin
+killall -15 rbus_session_mgr; cd - && ./install/usr/bin/rtrouted_diag shutdown
 ```
+
+Run `rbus_gtest.bin` from `build/rbus`: desktop fixtures start helpers by relative path (`./unittests/rbus_test_server`, `./unittests/rbus_event_server`), and the session tests fail unless `rbus_session_mgr` is running.
+
+For leaks, run the test apps under Valgrind as `valgrind-test.yml` does, e.g. `valgrind --leak-check=full ./install/usr/bin/rbusTestProvider &` then `./install/usr/bin/rbusTestConsumer -a`.
 
 ---
 
