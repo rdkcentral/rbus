@@ -106,8 +106,6 @@ rtMessage_Clone(rtMessage const message, rtMessage* copy)
 rtError
 rtMessage_FromBytes(rtMessage* message, uint8_t const* bytes, int n)
 {
-  (void) n;
-
   #if 0
   printf("------------------------------------------\n")
   for (i = 0; i < 256; ++i)
@@ -121,10 +119,22 @@ rtMessage_FromBytes(rtMessage* message, uint8_t const* bytes, int n)
   printf("\n\n");
   #endif
 
+  if (!message)
+    return RT_ERROR_INVALID_ARG;
+
+  if (!bytes || n <= 0)
+  {
+    *message = NULL;
+    return RT_ERROR_INVALID_ARG;
+  }
+
   *message = (rtMessage) rt_try_malloc(sizeof(struct _rtMessage));
   if(!*message)
     return rtErrorFromErrno(ENOMEM);
-  (*message)->json = cJSON_Parse((char *) bytes);
+
+  (*message)->count = 0;
+  (*message)->json = cJSON_ParseWithLength((const char *)bytes, (size_t)n);
+
   if (!(*message)->json)
   {
     free(*message);
@@ -132,7 +142,6 @@ rtMessage_FromBytes(rtMessage* message, uint8_t const* bytes, int n)
     return RT_FAIL;
   }
 
-  (*message)->count = 0;
   rt_atomic_fetch_add(&(*message)->count, 1);
   return RT_OK;
 }
@@ -699,6 +708,8 @@ rtMessage_Retain(rtMessage m)
 rtError
 rtMessage_Release(rtMessage m)
 {
+  if (!m)
+    return RT_OK;
   if (m->count != 0)
     rt_atomic_fetch_sub(&m->count, 1);
   if (m->count == 0)
