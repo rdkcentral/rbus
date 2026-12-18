@@ -1111,16 +1111,17 @@ void validate_and_execute_get_cmd (int argc, char *argv[])
         return;
     }
     for (index = 0, i = 2; index < numOfInputParams; index++, i++)
-        pInputParam[index] = argv[i];
-
-    if(numOfInputParams == 1)
     {
-        if(pInputParam[0] == NULL || pInputParam[0][0] == '\0')
+        if (argv[i] == NULL || argv[i][0] == '\0')
         {
             RBUSCLI_LOG ("Invalid arguments. Please see the help\r\n");
             return;
         }
+        pInputParam[index] = argv[i];
+    }
 
+    if(numOfInputParams == 1)
+    {
         if(pInputParam[0][strlen(pInputParam[0])-1] == '.' || strchr(pInputParam[0], '*'))
 	{
 	    isWildCard = true;
