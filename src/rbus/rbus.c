@@ -73,6 +73,9 @@
 }
 
 #define RBUS_GET_DEFAULT_TIMEOUT_FOR_WILDCARD 120000  /* default timeout in miliseconds for GET API wildcard query*/
+#define MAX_PROPERTY_LIST_COUNT 1024
+#define MAX_ROW_NAME_COUNT 1024
+#define MAX_ELEMENT_INFO_COUNT 1024
 
 //********************************************************************************//
 
@@ -411,6 +414,7 @@ static bool _parse_rbusData_to_value (char const* pBuff, rbusLegacyDataType_t le
 
 //*************************** SERIALIZE/DERIALIZE FUNCTIONS ***************************//
 #define DEBUG_SERIALIZER 0
+#define RBUS_MAX_DECODE_DEPTH 64
 
 rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg);
 void rbusValue_appendToMessage(char const* name, rbusValue_t value, rbusMessage msg);
@@ -424,9 +428,14 @@ rbusError_t rbusEventData_updateFromMessage(rbusEvent_t* event, rbusFilter_t* fi
 void rbusEventData_appendToMessage(rbusEvent_t* event, rbusFilter_t filter, uint32_t interval,
         uint32_t duration, int32_t componentId, rbusMessage msg);
 void rbusFilter_AppendToMessage(rbusFilter_t filter, rbusMessage msg);
-void rbusFilter_InitFromMessage(rbusFilter_t* filter, rbusMessage msg);
+rbusError_t rbusFilter_InitFromMessage(rbusFilter_t* filter, rbusMessage msg);
 
-rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
+static rbusError_t rbusValue_initFromMessageInternal(rbusValue_t* value, rbusMessage msg, int depth);
+static rbusError_t rbusProperty_initFromMessageInternal(rbusProperty_t* property, rbusMessage msg, int depth);
+static rbusError_t rbusPropertyList_initFromMessageInternal(rbusProperty_t* prop, rbusMessage msg, int depth);
+static rbusError_t rbusObject_initFromMessageInternal(rbusObject_t* obj, rbusMessage msg, int depth);
+
+static rbusError_t rbusValue_initFromMessageInternal(rbusValue_t* value, rbusMessage msg, int depth)
 {
     uint8_t const* data = NULL;
     bool rc = true;
@@ -441,6 +450,12 @@ rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
     }
 
     rbusValue_Init(value);
+
+    if (depth > RBUS_MAX_DECODE_DEPTH)
+    {
+        RBUSLOG_ERROR("rbusValue_initFromMessage: value depth exceeds %d", RBUS_MAX_DECODE_DEPTH);
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+    }
 
     if(rbusMessage_GetInt32(msg, &type) != RT_OK)
     {
@@ -470,7 +485,7 @@ rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
         if(type == RBUS_OBJECT)
         {
             rbusObject_t obj;
-            rbusError_t err = rbusObject_initFromMessage(&obj, msg);
+            rbusError_t err = rbusObject_initFromMessageInternal(&obj, msg, depth + 1);
             if(err != RBUS_ERROR_SUCCESS)
                 return err;
             rbusValue_SetObject(*value, obj);
@@ -480,7 +495,7 @@ rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
         if(type == RBUS_PROPERTY)
         {
             rbusProperty_t prop;
-            rbusError_t err = rbusPropertyList_initFromMessage(&prop, msg);
+            rbusError_t err = rbusPropertyList_initFromMessageInternal(&prop, msg, depth + 1);
             if(err != RBUS_ERROR_SUCCESS)
                 return err;
             rbusValue_SetProperty(*value, prop);
@@ -552,7 +567,12 @@ rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
     return RBUS_ERROR_SUCCESS;
 }
 
-rbusError_t rbusProperty_initFromMessage(rbusProperty_t* property, rbusMessage msg)
+rbusError_t rbusValue_initFromMessage(rbusValue_t* value, rbusMessage msg)
+{
+    return rbusValue_initFromMessageInternal(value, msg, 0);
+}
+
+static rbusError_t rbusProperty_initFromMessageInternal(rbusProperty_t* property, rbusMessage msg, int depth)
 {
     char const* name = NULL;
     rbusValue_t value;
@@ -575,10 +595,22 @@ rbusError_t rbusProperty_initFromMessage(rbusProperty_t* property, rbusMessage m
 #endif
 
     rbusProperty_Init(property, name, NULL);
-    err= rbusValue_initFromMessage(&value, msg);
+    err= rbusValue_initFromMessageInternal(&value, msg, depth + 1);
+    if(err != RBUS_ERROR_SUCCESS)
+    {
+        rbusValue_Release(value);
+        rbusProperty_Release(*property);
+        *property = NULL;
+        return err;
+    }
     rbusProperty_SetValue(*property, value);
     rbusValue_Release(value);
     return err;
+}
+
+rbusError_t rbusProperty_initFromMessage(rbusProperty_t* property, rbusMessage msg)
+{
+    return rbusProperty_initFromMessageInternal(property, msg, 0);
 }
 
 void rbusPropertyList_appendToMessage(rbusProperty_t prop, rbusMessage msg)
@@ -602,26 +634,44 @@ void rbusPropertyList_appendToMessage(rbusProperty_t prop, rbusMessage msg)
     }
 }
 
-rbusError_t rbusPropertyList_initFromMessage(rbusProperty_t* prop, rbusMessage msg)
+static rbusError_t rbusPropertyList_initFromMessageInternal(rbusProperty_t* prop, rbusMessage msg, int depth)
 {
     rbusProperty_t previous = NULL, first = NULL;
     int numProps = 0;
-    *prop = NULL;
+    rbusError_t err = RBUS_ERROR_SUCCESS;
     if(rbusMessage_GetInt32(msg, &numProps) != RT_OK || numProps < 0)
          return RBUS_ERROR_INVALID_INPUT;
 #if DEBUG_SERIALIZER
     RBUSLOG_INFO("> prop pop numProps=%d", numProps);
 #endif
+    if (depth > RBUS_MAX_DECODE_DEPTH)
+    {
+        RBUSLOG_ERROR("rbusPropertyList_initFromMessage: property list depth exceeds %d", RBUS_MAX_DECODE_DEPTH);
+        if(prop != NULL)
+            *prop = NULL;
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+    }
+
+    if((NULL == prop) || (numProps < 0) || (numProps > MAX_PROPERTY_LIST_COUNT))
+    {
+        RBUSLOG_WARN("Discarding malformed property list with invalid property count %d", numProps);
+        if(prop != NULL)
+            *prop = NULL;
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+    }
     while(--numProps >= 0)
     {
         rbusProperty_t nextProp = NULL;
-        rbusError_t err = rbusProperty_initFromMessage(&nextProp, msg);
+        err = rbusProperty_initFromMessageInternal(&nextProp, msg, depth + 1);
+
         if(err != RBUS_ERROR_SUCCESS)
         {
             rbusProperty_Release(nextProp);
             rbusProperty_Release(first);
+            *prop = NULL;
             return err;
         }
+
         if(first == NULL)
             first = nextProp;
         if(previous != NULL)
@@ -634,6 +684,11 @@ rbusError_t rbusPropertyList_initFromMessage(rbusProperty_t* prop, rbusMessage m
     /*TODO we need to release the props we inited*/
     *prop = first;
     return RBUS_ERROR_SUCCESS;
+}
+
+rbusError_t rbusPropertyList_initFromMessage(rbusProperty_t* prop, rbusMessage msg)
+{
+    return rbusPropertyList_initFromMessageInternal(prop, msg, 0);
 }
 
 void rbusObject_appendToMessage(rbusObject_t obj, rbusMessage msg)
@@ -671,14 +726,24 @@ void rbusObject_appendToMessage(rbusObject_t obj, rbusMessage msg)
     }
 }
 
-rbusError_t rbusObject_initFromMessage(rbusObject_t* obj, rbusMessage msg)
+static rbusError_t rbusObject_initFromMessageInternal(rbusObject_t* obj, rbusMessage msg, int depth)
 {
     char const* name = NULL;
     int type = 0;
     int numChild = 0;
     rbusProperty_t prop = NULL;
     rbusObject_t children=NULL, previous=NULL;
-    rbusError_t err;
+    rbusError_t err = RBUS_ERROR_SUCCESS;
+
+    if (!obj)
+        return RBUS_ERROR_INVALID_INPUT;
+
+    if (depth > RBUS_MAX_DECODE_DEPTH)
+    {
+        RBUSLOG_ERROR("rbusObject_initFromMessage: object depth exceeds %d", RBUS_MAX_DECODE_DEPTH);
+        *obj = NULL;
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+    }
 
     *obj = NULL;
     if(rbusMessage_GetString(msg, &name) != RT_OK || !name)
@@ -695,9 +760,12 @@ rbusError_t rbusObject_initFromMessage(rbusObject_t* obj, rbusMessage msg)
     RBUSLOG_INFO("> object pop name=%s type=%d", name, type);
 #endif
 
-    err = rbusPropertyList_initFromMessage(&prop, msg);
+    err = rbusPropertyList_initFromMessageInternal(&prop, msg, depth + 1);
     if(err != RBUS_ERROR_SUCCESS)
+    {
+        *obj = NULL;
         return err;
+    }
 
     if(rbusMessage_GetInt32(msg, &numChild) != RT_OK || numChild < 0)
     {
@@ -712,11 +780,14 @@ rbusError_t rbusObject_initFromMessage(rbusObject_t* obj, rbusMessage msg)
     while(--numChild >= 0)
     {
         rbusObject_t next = NULL;
-        err = rbusObject_initFromMessage(&next, msg);/*object child object*/
+        err = rbusObject_initFromMessageInternal(&next, msg, depth + 1);/*object child object*/
         if(err != RBUS_ERROR_SUCCESS)
         {
-            rbusProperty_Release(prop);
-            rbusObject_Release(children);
+            if(prop)
+                rbusProperty_Release(prop);
+            if(children)
+                rbusObject_Release(children);
+            *obj = NULL;
             return err;
         }
         if(children == NULL)
@@ -739,6 +810,15 @@ rbusError_t rbusObject_initFromMessage(rbusObject_t* obj, rbusMessage msg)
     rbusObject_SetChildren(*obj, children);
     rbusObject_Release(children);
     return RBUS_ERROR_SUCCESS;
+}
+
+rbusError_t rbusObject_initFromMessage(rbusObject_t* obj, rbusMessage msg)
+{
+    if (!obj)
+        return RBUS_ERROR_INVALID_INPUT;
+
+    *obj = NULL;
+    return rbusObject_initFromMessageInternal(obj, msg, 0);
 }
 
 void rbusValue_appendToMessage(char const* name, rbusValue_t value, rbusMessage msg)
@@ -838,10 +918,21 @@ void rbusFilter_AppendToMessage(rbusFilter_t filter, rbusMessage msg)
     }
 }
 
-void rbusFilter_InitFromMessage(rbusFilter_t* filter, rbusMessage msg)
+static rbusError_t rbusFilter_InitFromMessageInternal(rbusFilter_t* filter, rbusMessage msg, int depth)
 {
     int32_t type;
     int32_t op;
+    rbusError_t err;
+
+    if (!filter)
+        return RBUS_ERROR_INVALID_INPUT;
+
+    if (depth > RBUS_MAX_DECODE_DEPTH)
+    {
+        RBUSLOG_ERROR("rbusFilter_InitFromMessage: filter depth exceeds %d", RBUS_MAX_DECODE_DEPTH);
+        *filter = NULL;
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+    }
 
     rbusMessage_GetInt32(msg, &type);
 
@@ -851,22 +942,58 @@ void rbusFilter_InitFromMessage(rbusFilter_t* filter, rbusMessage msg)
         rbusValue_t val;
         rbusMessage_GetInt32(msg, &op);
         rbusMessage_GetString(msg, &name);
-        rbusValue_initFromMessage(&val, msg);
+        err = rbusValue_initFromMessageInternal(&val, msg, depth + 1);
+        if(err != RBUS_ERROR_SUCCESS)
+        {
+            rbusValue_Release(val);
+            *filter = NULL;
+            return err;
+        }
         rbusFilter_InitRelation(filter, op, val);
         rbusValue_Release(val);
+        return RBUS_ERROR_SUCCESS;
     }
     else if(type == RBUS_FILTER_EXPRESSION_LOGIC)
     {
         rbusFilter_t left = NULL, right = NULL;
         rbusMessage_GetInt32(msg, &op);
-        rbusFilter_InitFromMessage(&left, msg);
+        err = rbusFilter_InitFromMessageInternal(&left, msg, depth + 1);
+        if(err != RBUS_ERROR_SUCCESS)
+        {
+            *filter = NULL;
+            return err;
+        }
         if(op != RBUS_FILTER_OPERATOR_NOT)
-            rbusFilter_InitFromMessage(&right, msg);
+        {
+            err = rbusFilter_InitFromMessageInternal(&right, msg, depth + 1);
+            if(err != RBUS_ERROR_SUCCESS)
+            {
+                if(left)
+                    rbusFilter_Release(left);
+                *filter = NULL;
+                return err;
+            }
+        }
         rbusFilter_InitLogic(filter, op, left, right);
         rbusFilter_Release(left);
         if(right)
             rbusFilter_Release(right);
+        return RBUS_ERROR_SUCCESS;
     }
+    else
+    {
+        *filter = NULL;
+        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+    }
+}
+
+rbusError_t rbusFilter_InitFromMessage(rbusFilter_t* filter, rbusMessage msg)
+{
+    if (!filter)
+        return RBUS_ERROR_INVALID_INPUT;
+
+    *filter = NULL;
+    return rbusFilter_InitFromMessageInternal(filter, msg, 0);
 }
 
 rbusError_t rbusEventData_updateFromMessage(rbusEvent_t* event, rbusFilter_t* filter,
@@ -1191,7 +1318,12 @@ int subscribeHandlerImpl(
                             added ? "Add" : "Remove", subscription->eventName, node->fullName);
                     if(added) {
                         if((error = rbusInterval_AddSubscriptionRecord(handle, node, subscription)) != RBUS_ERROR_SUCCESS)
+                        {
                             RBUSLOG_ERROR("rbusInterval_AddSubscriptionRecord failed with error : %d\n", error);
+                            rbusSubscriptions_removeSubscription(handleInfo->subscriptions, subscription);
+                            HANDLE_SUBS_MUTEX_UNLOCK(handle);
+                            return error;
+                        }
                         break;
                     }
                     else
@@ -1565,7 +1697,7 @@ static void _set_callback_handler (rbusHandle_t handle, rbusMessage request, rbu
             * isCommit used to set only the last parameter in the list in order
             * to turn this into a bulk set operation: FIXME maybe we need a 'bulk' option
             */
-            if (strncasecmp("TRUE", pIsCommit, 4) == 0)
+            if (pIsCommit && (strncasecmp("TRUE", pIsCommit, 4) == 0))
                 isCommit = true;
 
             for (loopCnt = 0; loopCnt < numVals; loopCnt++)
@@ -2541,7 +2673,13 @@ static int _method_callback_handler(rbusHandle_t handle, rbusMessage request, rb
     {
         result = rbusObject_initFromMessage(&inParams, request);
         if(result != RBUS_ERROR_SUCCESS)
+        {
+            rbusValue_SetInt32(value1, result);
+            rbusValue_SetString(value2, rbusError_ToString(result));
+            rbusObject_SetValue(outParams, "error_code", value1);
+            rbusObject_SetValue(outParams, "error_string", value2);
             goto exit;
+        }
     }
     else
     {
@@ -2672,7 +2810,11 @@ static void _subscribe_callback_handler (rbusHandle_t handle, rbusMessage reques
                 rbusMessage_GetInt32(payload, &hasFilter);
                 if(hasFilter)
                 {
-                    rbusFilter_InitFromMessage(&filter, payload);
+                    ret = rbusFilter_InitFromMessage(&filter, payload);
+                    if(ret != RBUS_ERROR_SUCCESS)
+                    {
+                        RBUSLOG_ERROR("Malformed subscribe filter for event %s from %s", event_name, sender);
+                    }
                 }
             }
             else
@@ -4658,10 +4800,18 @@ rbusError_t rbusTable_getRowNames(
             rbusMessage_GetInt32(response, &count);
 
             RBUSLOG_DEBUG("getparamnames %s got %d results", tableName, count);
+            
+            if((count < 0) || (count > MAX_ROW_NAME_COUNT))
+            {
+                RBUSLOG_ERROR("Rejected invalid row name response count %d for %s", count, tableName);
+                rbusMessage_Release(response);
+                return RBUS_ERROR_INVALID_INPUT;
+            }
 
             if(count > 0)
             {
-                tmpNames = rt_try_malloc(count * sizeof(struct _rbusRowName));
+                tmpNames = rt_try_malloc((size_t)count * sizeof(struct _rbusRowName));
+
                 if(!tmpNames)
                 {
                     RBUSLOG_ERROR("failed to malloc %d row names", count);
@@ -4739,7 +4889,7 @@ rbusError_t rbusElementInfo_get(
     rbusError_t errorcode = RBUS_ERROR_SUCCESS;
     rbusCoreError_t err = RBUSCORE_SUCCESS;
     rbusMessage request, response;
-    struct _rbusHandle* handleInfo = (struct _rbusHandle*) handle;
+    struct _rbusHandle* handleInfo = (struct _rbusHandle*)handle;
     int numDestinations = 0;
     char** destinations = NULL;
     int d;
@@ -4750,44 +4900,65 @@ rbusError_t rbusElementInfo_get(
 
     VERIFY_NULL(handleInfo);
 
-    if (handleInfo->m_handleType != RBUS_HWDL_TYPE_REGULAR)
+    if(handleInfo->m_handleType != RBUS_HWDL_TYPE_REGULAR)
         return RBUS_ERROR_INVALID_HANDLE;
 
     if(abs(depth) > RBUS_MAX_NAME_DEPTH)
     {
-        RBUSLOG_ERROR("%s depth %d exceeds RBUS_MAX_NAME_DEPTH %d", elemName, depth, RBUS_MAX_NAME_DEPTH);
+        RBUSLOG_ERROR("%s depth %d exceeds RBUS_MAX_NAME_DEPTH %d",
+                      elemName, depth, RBUS_MAX_NAME_DEPTH);
         return RBUS_ERROR_INVALID_INPUT;
     }
 
     err = rbus_discoverElementObjects(elemName, &numDestinations, &destinations);
-    if (RBUSCORE_SUCCESS != err)
+    if(err != RBUSCORE_SUCCESS)
     {
-        RBUSLOG_ERROR("discoverElementObjects %s failed: err=%d", elemName, err);
+        RBUSLOG_ERROR("discoverElementObjects %s failed: err=%d",
+                      elemName, err);
         return RBUS_ERROR_ELEMENT_DOES_NOT_EXIST;
     }
 
-    if (numDestinations == 0)
+    if(numDestinations == 0)
     {
-        RBUSLOG_ERROR("discoverElementObjects %s found 0 destinations", elemName);
+        RBUSLOG_ERROR("discoverElementObjects %s found 0 destinations",
+                      elemName);
     }
 
     for(d = 0; d < numDestinations; d++)
     {
         rbusMessage_Init(&request);
         rbusMessage_SetString(request, elemName);
-        rbusMessage_SetInt32(request, depth);/*depth*/
-        rbusMessage_SetInt32(request, 0);/*not row names*/
+        rbusMessage_SetInt32(request, depth);
+        rbusMessage_SetInt32(request, 0);
 
-        if((err = rbus_invokeRemoteMethod(destinations[d], METHOD_GETPARAMETERNAMES, request, rbusHandle_FetchGetTimeout(handle), &response)) != RBUSCORE_SUCCESS)
+        err = rbus_invokeRemoteMethod(
+            destinations[d],
+            METHOD_GETPARAMETERNAMES,
+            request,
+            rbusHandle_FetchGetTimeout(handle),
+            &response);
+
+        if(err != RBUSCORE_SUCCESS)
         {
-            RBUSLOG_ERROR("invokeRemoteMethod %s destination=%s object=%s failed: err=%d", METHOD_GETPARAMETERNAMES, destinations[d], elemName, err);
-            errorcode = rbusCoreError_to_rbusError(err);
+            RBUSLOG_ERROR(
+                "invokeRemoteMethod %s destination=%s object=%s failed: err=%d",
+                METHOD_GETPARAMETERNAMES,
+                destinations[d],
+                elemName,
+                err);
+
+            if(errorcode == RBUS_ERROR_SUCCESS)
+                errorcode = rbusCoreError_to_rbusError(err);
         }
         else
         {
             int providerErr = 0;
 
-            RBUSLOG_DEBUG("invokeRemoteMethod %s destination=%s object=%s success", METHOD_GETPARAMETERNAMES, destinations[d], elemName);
+            RBUSLOG_DEBUG(
+                "invokeRemoteMethod %s destination=%s object=%s success",
+                METHOD_GETPARAMETERNAMES,
+                destinations[d],
+                elemName);
 
             if(rbusMessage_GetInt32(response, &providerErr) != RT_OK)
             {
@@ -4795,65 +4966,170 @@ rbusError_t rbusElementInfo_get(
                 errorcode = RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
                 goto decode_error;
             }
-            errorcode = providerErr < (int)RBUS_LEGACY_ERR_SUCCESS ? (rbusError_t)providerErr :CCSPError_to_rbusError((rbusLegacyReturn_t)providerErr);
-            if(errorcode == RBUS_ERROR_SUCCESS)
+
+            rbusError_t providerStatus =
+                providerErr < (int)RBUS_LEGACY_ERR_SUCCESS
+                    ? (rbusError_t)providerErr
+                    : CCSPError_to_rbusError((rbusLegacyReturn_t)providerErr);
+
+            if(providerStatus != RBUS_ERROR_SUCCESS)
+            {
+                if(errorcode == RBUS_ERROR_SUCCESS)
+                    errorcode = providerStatus;
+            }
+
+            if(providerStatus == RBUS_ERROR_SUCCESS)
             {
                 int startIndex = runningCount;
                 int count = 0;
                 int i;
 
-                if(rbusMessage_GetInt32(response, &count) != RT_OK || count < 0)
+                if(rbusMessage_GetInt32(response, &count) != RT_OK ||
+                   count < 0)
                 {
                     RBUSLOG_WARN("Element info failed: invalid element count");
                     errorcode = RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
                     goto decode_error;
                 }
-                RBUSLOG_DEBUG("invokeRemoteMethod %s %s success: count=%d", METHOD_GETPARAMETERNAMES, elemName, count);
+
+                RBUSLOG_DEBUG(
+                    "invokeRemoteMethod %s %s success: count=%d",
+                    METHOD_GETPARAMETERNAMES,
+                    elemName,
+                    count);
+
+                if(count > MAX_ELEMENT_INFO_COUNT ||
+                   runningCount > MAX_ELEMENT_INFO_COUNT - count)
+                {
+                    RBUSLOG_ERROR(
+                        "Rejected invalid element info count %d for %s (running=%d)",
+                        count,
+                        elemName,
+                        runningCount);
+
+                    errorcode = RBUS_ERROR_INVALID_INPUT;
+                    goto decode_error;
+                }
+
                 if(count > 0)
                 {
                     int newCount = runningCount + count;
-                    rbusElementInfo_t* newInfo;
+                    rbusElementInfo_t* newInfo = NULL;
+
                     if(*elemInfo == NULL)
-                        newInfo = rt_try_malloc((size_t)newCount * sizeof(*newInfo));
+                    {
+                        newInfo = rt_try_malloc(
+                            (size_t)newCount * sizeof(rbusElementInfo_t));
+                    }
                     else
-                        newInfo = rt_try_realloc(*elemInfo, (size_t)newCount * sizeof(*newInfo));
+                    {
+                        newInfo = rt_try_realloc(
+                            *elemInfo,
+                            (size_t)newCount * sizeof(rbusElementInfo_t));
+                    }
+
                     if(!newInfo)
                     {
-                        RBUSLOG_ERROR("failed to malloc %d element infos", newCount);
+                        RBUSLOG_ERROR(
+                            "failed to allocate %d element infos",
+                            newCount);
+
                         errorcode = RBUS_ERROR_OUT_OF_RESOURCES;
                         goto decode_error;
                     }
+
                     *elemInfo = newInfo;
-                    memset(&newInfo[startIndex], 0, (size_t)count * sizeof(*newInfo));
+                    memset(&(*elemInfo)[startIndex],
+                           0,
+                           (size_t)count * sizeof(rbusElementInfo_t));
+
                     runningCount = newCount;
-                    for(i = 0; i < runningCount-1; ++i)
-                       (*elemInfo)[i].next = &(*elemInfo)[i+1];
-                    (*elemInfo)[runningCount-1].next = NULL;
+
+                    for(i = 0; i < runningCount - 1; ++i)
+                        (*elemInfo)[i].next = &(*elemInfo)[i + 1];
+
+                    (*elemInfo)[runningCount - 1].next = NULL;
                 }
 
                 for(i = startIndex; i < runningCount; ++i)
                 {
                     char const* name = NULL;
-                    if(rbusMessage_GetString(response, &name) != RT_OK || !name ||
-                       rbusMessage_GetInt32(response, (int32_t*)&(*elemInfo)[i].type) != RT_OK ||
-                       rbusMessage_GetInt32(response, (int32_t*)&(*elemInfo)[i].access) != RT_OK)
+
+                    if(rbusMessage_GetString(response, &name) != RT_OK ||
+                       !name)
                     {
-                        RBUSLOG_WARN("Element info failed: invalid element at index %d", i);
+                        RBUSLOG_WARN(
+                            "Element info failed: invalid element name at index %d",
+                            i);
+
                         errorcode = RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
                         goto decode_error;
                     }
+
+                    if(rbusMessage_GetInt32(
+                           response,
+                           (int32_t*)&(*elemInfo)[i].type) != RT_OK ||
+                       rbusMessage_GetInt32(
+                           response,
+                           (int32_t*)&(*elemInfo)[i].access) != RT_OK)
+                    {
+                        RBUSLOG_WARN(
+                            "Element info failed: invalid element at index %d",
+                            i);
+
+                        errorcode = RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+                        goto decode_error;
+                    }
+
                     (*elemInfo)[i].name = strdup(name);
+                    if(!(*elemInfo)[i].name)
+                    {
+                        RBUSLOG_ERROR(
+                            "failed to duplicate element name for %s from %s",
+                            elemName,
+                            destinations[d]);
+
+                        errorcode = RBUS_ERROR_OUT_OF_RESOURCES;
+                        goto decode_error;
+                    }
+
                     (*elemInfo)[i].component = strdup(destinations[d]);
-                    RBUSLOG_DEBUG("adding name %s", (*elemInfo)[i].name);
+                    if(!(*elemInfo)[i].component)
+                    {
+                        RBUSLOG_ERROR(
+                            "failed to duplicate component name for %s from %s",
+                            elemName,
+                            destinations[d]);
+
+                        errorcode = RBUS_ERROR_OUT_OF_RESOURCES;
+                        goto decode_error;
+                    }
+
+                    RBUSLOG_DEBUG(
+                        "adding name %s",
+                        (*elemInfo)[i].name);
                 }
             }
             else
             {
                 char const* providerErrMsg = NULL;
-                if(rbusMessage_GetString(response, &providerErrMsg) != RT_OK || !providerErrMsg)
-                    providerErrMsg = rbusError_ToString(errorcode);
-                RBUSLOG_ERROR("invokeRemoteMethod %s %s got provider error:%d reason:%s", METHOD_GETPARAMETERNAMES, elemName, providerErr, providerErrMsg);
+
+                if(rbusMessage_GetString(
+                       response,
+                       &providerErrMsg) != RT_OK ||
+                   !providerErrMsg)
+                {
+                    providerErrMsg = rbusError_ToString(providerStatus);
+                }
+
+                RBUSLOG_ERROR(
+                    "invokeRemoteMethod %s %s got provider error:%d reason:%s",
+                    METHOD_GETPARAMETERNAMES,
+                    elemName,
+                    providerErr,
+                    providerErrMsg);
             }
+
             rbusMessage_Release(response);
         }
     }
@@ -4868,6 +5144,7 @@ decode_error:
 exit:
     for(d = 0; d < numDestinations; d++)
         free(destinations[d]);
+
     free(destinations);
 
     return errorcode;
@@ -6011,11 +6288,15 @@ rbusError_t rbusMethod_InvokeInternal(
     rbusMessage_GetInt32(response, &returnCode);
     legacyRetCode = (rbusLegacyReturn_t)returnCode;
 
-    if(rbusObject_initFromMessage(outParams, response) != RBUS_ERROR_SUCCESS)
+    rbusError_t decodeError =
+        rbusObject_initFromMessage(outParams, response);
+
+    if(decodeError != RBUS_ERROR_SUCCESS)
     {
         rbusMessage_Release(response);
-        return RBUS_ERROR_INVALID_RESPONSE_FROM_DESTINATION;
+        return decodeError;
     }
+
     if(legacyRetCode > RBUS_LEGACY_ERR_SUCCESS)
     {
         returnCode = CCSPError_to_rbusError(legacyRetCode);
