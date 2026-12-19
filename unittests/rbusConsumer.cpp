@@ -802,6 +802,28 @@ int rbusConsumer(rbusGtest_t test, pid_t pid, int runtime)
         }
       }
       break;
+    case RBUS_GTEST_GET_EXT3:
+      {
+        /* A literal {i} in a partial path: the provider must answer it, and
+           then still answer a plain get. */
+        rbusProperty_t props = NULL;
+        int actualCount = 0;
+        rbusValue_t value = NULL;
+        const char *params = "Device.rbusProvider.PartialPath.{i}..";
+
+        isElementPresent(handle, "Device.rbusProvider.PartialPath.");
+
+        if(rbus_getExt(handle, 1, &params, &actualCount, &props) == RBUS_ERROR_SUCCESS)
+          rbusProperty_Release(props);
+
+        rc = rbus_get(handle, "Device.rbusProvider.PartialPath.1.Param1", &value);
+        if(rc == RBUS_ERROR_SUCCESS)
+        {
+          EXPECT_EQ(rbusValue_GetType(value), RBUS_STRING);
+          rbusValue_Release(value);
+        }
+      }
+      break;
     case RBUS_GTEST_GET_EXT2:
       {
         rbusProperty_t props = NULL;

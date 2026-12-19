@@ -1712,12 +1712,16 @@ exit:
 static char const* _convert_reg_name_to_instance_name(char const* registrationName, char const* query, char* buffer)
 {
     int idx = 0;
+    int const last = RBUS_MAX_NAME_LENGTH - 1;
     char const* preg = registrationName;
     char const* pinst= query;
 
-    while(*preg != 0 && *pinst != 0)
+    while(*preg != 0 && *pinst != 0 && idx < last)
     {
-        while(*preg == *pinst)
+        char const* preg_start = preg;
+        char const* pinst_start = pinst;
+
+        while(*preg && *preg == *pinst && idx < last)
         {
             buffer[idx++] = *preg;
             preg++;
@@ -1726,7 +1730,7 @@ static char const* _convert_reg_name_to_instance_name(char const* registrationNa
 
         if(*preg == '{')
         {
-            while(*pinst && *pinst != '.')
+            while(*pinst && *pinst != '.' && idx < last)
                 buffer[idx++] = *pinst++;
 
             while(*preg && *preg != '.')
@@ -1735,11 +1739,16 @@ static char const* _convert_reg_name_to_instance_name(char const* registrationNa
 
         if(*pinst == 0) /*end of partial path but continue to write out the full name of child*/
         {
-            while(*preg)
+            while(*preg && idx < last)
             {
                 buffer[idx++] = *preg++;
             }
         }
+
+        /* The query differs from the registration name at a character that
+           is not part of a {i}: there is nothing more to match. */
+        if(preg == preg_start && pinst == pinst_start)
+            break;
         /*
          *---------------------------------------------------------------------------------------------------
          * In the Registered Name, whereever {i} is present, must be replaced with the number from the Query.

@@ -160,6 +160,11 @@ TEST(rbusApiGetExt, test1)
   exec_func_test(RBUS_GTEST_GET_EXT1);
 }
 
+TEST(rbusApiGetExt, test3)
+{
+  exec_func_test(RBUS_GTEST_GET_EXT3);
+}
+
 TEST(rbusApiGetExt, test2)
 {
   int j = 0;
