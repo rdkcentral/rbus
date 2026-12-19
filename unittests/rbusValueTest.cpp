@@ -964,6 +964,41 @@ TEST(rbusValueCopyCompare, copy_compare_bytes)
   exec_copy_compare_test(RBUS_BYTES,buffer);
 }
 
+/* Byte values of different lengths: the comparison reads no byte past the
+   shorter one (run under ASan to see an overread), and orders by content,
+   then by length. */
+TEST(rbusValueCopyCompare, compare_bytes_unequal_length)
+{
+  static uint8_t big[4096];
+  uint8_t one[1] = {0};
+  uint8_t ab[2] = {1, 2};
+  uint8_t ac[1] = {1};
+  uint8_t b[1] = {2};
+  rbusValue_t vbig, vone, vab, vac, vb;
+
+  memset(big, 0, sizeof(big));
+  vbig = rbusValue_InitBytes(big, sizeof(big));
+  vone = rbusValue_InitBytes(one, sizeof(one));
+  vab = rbusValue_InitBytes(ab, sizeof(ab));
+  vac = rbusValue_InitBytes(ac, sizeof(ac));
+  vb = rbusValue_InitBytes(b, sizeof(b));
+
+  /* shared prefix: the shorter one is less */
+  EXPECT_GT(rbusValue_Compare(vbig, vone), 0);
+  EXPECT_LT(rbusValue_Compare(vone, vbig), 0);
+  EXPECT_GT(rbusValue_Compare(vab, vac), 0);
+  EXPECT_LT(rbusValue_Compare(vac, vab), 0);
+  /* different prefix: the content decides, not the length */
+  EXPECT_LT(rbusValue_Compare(vab, vb), 0);
+  EXPECT_GT(rbusValue_Compare(vb, vab), 0);
+
+  rbusValue_Release(vbig);
+  rbusValue_Release(vone);
+  rbusValue_Release(vab);
+  rbusValue_Release(vac);
+  rbusValue_Release(vb);
+}
+
 TEST(rbusValueCopyCompare, copy_compare_int8)
 {
   char buffer[8] = {0};

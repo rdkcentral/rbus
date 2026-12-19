@@ -1057,7 +1057,10 @@ int rbusValue_Compare(rbusValue_t v1, rbusValue_t v2)
     }
     case RBUS_BYTES:
     {
-        int c = memcmp(v1->d.bytes->data, v2->d.bytes->data, v1->d.bytes->posWrite);
+        /* compare the common part only: the two values can differ in length */
+        int n = v1->d.bytes->posWrite < v2->d.bytes->posWrite ?
+                v1->d.bytes->posWrite : v2->d.bytes->posWrite;
+        int c = memcmp(v1->d.bytes->data, v2->d.bytes->data, n);
         if(v1->d.bytes->posWrite < v2->d.bytes->posWrite && c == 0)
             c = -1;
         else if(v1->d.bytes->posWrite > v2->d.bytes->posWrite && c == 0)
