@@ -2927,9 +2927,8 @@ rbusError_t rbus_open(rbusHandle_t* handle, char const* componentName)
     {
         UnlockMutex();
         RBUSLOG_WARN("(%s): closing previously opened component with the same name", componentName);
-        rbus_close(tmpHandle);
-        tmpHandle = NULL;
         ret = rbus_close(tmpHandle);
+        tmpHandle = NULL;
         if(ret != RBUS_ERROR_SUCCESS)
             return ret;
         LockMutex();
