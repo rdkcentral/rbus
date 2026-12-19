@@ -83,6 +83,7 @@ add_executable(rbus_gtest.bin
   rbusValueTest.cpp
   rbusTokenTest.cpp
   rbusElementTest.cpp
+  rbusOpenReopenTest.cpp
   rbusFunctionalityTest.cpp
   rbusProvider.cpp
   rbusConsumer.cpp
