@@ -25,6 +25,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <rtVector.h>
 #include <rtMemory.h>
 #include <rbuscore.h>
@@ -2894,6 +2895,14 @@ static void _rbus_mutex_destructor()
 
 //******************************* Bus Initialization *****************************//
 
+#define RBUS_MARKER_DIR "/tmp/.rbus"
+
+/* Open the directory of the markers itself, not a link put at its name. */
+static int rbus_openMarkerDir(void)
+{
+    return open(RBUS_MARKER_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
 rbusError_t rbus_open(rbusHandle_t* handle, char const* componentName)
 {
     rbusError_t ret = RBUS_ERROR_SUCCESS;
@@ -2987,12 +2996,36 @@ rbusError_t rbus_open(rbusHandle_t* handle, char const* componentName)
 
     UnlockMutex();
 
-    snprintf(filename, RTMSG_HEADER_MAX_TOPIC_LENGTH-1, "%s%d_%d", "/tmp/.rbus/", getpid(), tmpHandle->componentId);
-    FILE *fd  =  fopen(filename, "w");
-    if (fd)
+    snprintf(filename, RTMSG_HEADER_MAX_TOPIC_LENGTH-1, "%d_%d", getpid(), tmpHandle->componentId);
+    /* The file only marks this process as alive. Another user may own
+       /tmp/.rbus, or put a link there when no local broker made it: do not
+       follow a link at the directory or at the marker, do not wait for a
+       FIFO and do not truncate. */
+    int fd = -1;
+    int dirfd = rbus_openMarkerDir();
+    if (dirfd >= 0)
     {
-        RBUSLOG_DEBUG("(%s): %s File created successfully", componentName, filename);
-        fclose(fd);
+        fd = openat(dirfd, filename, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+        if (fd < 0 && (errno == ELOOP || errno == ENXIO))
+        {
+            /* A link or a FIFO at the name of this marker, left from before
+               the broker made the directory safe: replace it with a regular
+               file. */
+            if (unlinkat(dirfd, filename, 0) == 0)
+                fd = openat(dirfd, filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+        }
+        if (fd < 0)
+            RBUSLOG_WARN("(%s): cannot create %s%s: %s", componentName, RBUS_MARKER_DIR "/", filename, strerror(errno));
+        close(dirfd);
+    }
+    else
+    {
+        RBUSLOG_WARN("(%s): cannot open %s: %s", componentName, RBUS_MARKER_DIR, strerror(errno));
+    }
+    if (fd >= 0)
+    {
+        RBUSLOG_DEBUG("(%s): %s%s File created successfully", componentName, RBUS_MARKER_DIR "/", filename);
+        close(fd);
     }
 
     RBUSLOG_INFO(" rbus open (%s) success", componentName);
@@ -3051,11 +3084,13 @@ rbusError_t rbus_close(rbusHandle_t handle)
 
     LockMutex();
     char filename[RTMSG_HEADER_MAX_TOPIC_LENGTH];
-    snprintf(filename, RTMSG_HEADER_MAX_TOPIC_LENGTH-1, "%s%d_%d", "/tmp/.rbus/", getpid(), handleInfo->componentId);
-    int removeRet = remove(filename);
-    if(removeRet != 0 && errno != ENOENT)
+    snprintf(filename, RTMSG_HEADER_MAX_TOPIC_LENGTH-1, "%d_%d", getpid(), handleInfo->componentId);
+    int dirfd = rbus_openMarkerDir();
+    if(dirfd >= 0)
     {
-        RBUSLOG_ERROR("remove(%s) failed with error %d", filename, errno);
+        if(unlinkat(dirfd, filename, 0) != 0 && errno != ENOENT)
+            RBUSLOG_ERROR("remove(%s/%s) failed with error %d", RBUS_MARKER_DIR, filename, errno);
+        close(dirfd);
     }
 
     HANDLE_EVENTSUBS_MUTEX_LOCK(handle);

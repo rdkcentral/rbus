@@ -20,6 +20,12 @@
 #include <rbus.h>
 #include "rbus_handle.h"
 #include "rbus_property.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static void subscribeHandler(
     rbusHandle_t handle,
@@ -1033,3 +1039,152 @@ TEST(rbusLogHandler, test1)
     EXPECT_EQ(rc, RBUS_ERROR_INVALID_INPUT);
 }
 
+/* rbus_open() writes the marker /tmp/.rbus/<pid>_<componentId>. Another
+   user may have put a link, a FIFO or a file at that name before the broker
+   made the directory safe. The marker must end up a regular file, and
+   nothing the name pointed to may change. */
+
+/* The file a link at the marker name points to. It is made in a private
+   directory of each test, so nothing else can be at its name. */
+class rbusMarkerTest : public ::testing::Test
+{
+protected:
+  char dir[64];
+  std::string target;
+
+  void SetUp() override
+  {
+    snprintf(dir, sizeof(dir), "/tmp/rbus_gtest_marker.XXXXXX");
+    ASSERT_NE(mkdtemp(dir), nullptr);
+    target = std::string(dir) + "/target";
+  }
+
+  /* gtest calls it after a failed SetUp() too */
+  void TearDown() override
+  {
+    if(target.empty())
+      return;
+    unlink(target.c_str());
+    rmdir(dir);
+  }
+};
+
+/* The component id that the next rbus_open() of this process takes. */
+static int32_t markerNextComponentId(void)
+{
+  rbusHandle_t handle = NULL;
+  int32_t id = -1;
+
+  if(rbus_open(&handle, "rbusMarkerProbe") == RBUS_ERROR_SUCCESS)
+  {
+    id = handle->componentId + 1;
+    rbus_close(handle);
+  }
+  return id;
+}
+
+static void markerName(char* name, size_t size, int32_t id)
+{
+  snprintf(name, size, "/tmp/.rbus/%d_%d", (int)getpid(), id);
+}
+
+/* Make a new regular file, never through a link or into an old file. */
+static void markerWrite(char const* path, char const* text)
+{
+  int fd;
+
+  unlink(path);
+  fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+  if(fd < 0)
+  {
+    ADD_FAILURE() << "cannot create " << path << ": " << strerror(errno);
+    return;
+  }
+  EXPECT_EQ(write(fd, text, strlen(text)), (ssize_t)strlen(text));
+  close(fd);
+}
+
+static std::string markerRead(char const* path)
+{
+  char buf[64] = {0};
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  ssize_t n;
+
+  if(fd < 0)
+    return std::string("(missing)");
+  n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  return std::string(buf, n > 0 ? (size_t)n : 0);
+}
+
+/* Open a handle whose marker name holds what the caller put there, check
+   that the marker is a regular file, and close the handle. */
+static void markerOpenAndCheck(char const* name)
+{
+  rbusHandle_t handle = NULL;
+  struct stat st;
+  rbusError_t rc;
+
+  alarm(20); /* a FIFO with no reader must not block rbus_open() */
+  rc = rbus_open(&handle, "rbusMarkerTest");
+  alarm(0);
+  ASSERT_EQ(rc, RBUS_ERROR_SUCCESS);
+  if(lstat(name, &st) == 0)
+    EXPECT_TRUE(S_ISREG(st.st_mode));
+  else
+    ADD_FAILURE() << "no marker at " << name << ": " << strerror(errno);
+  rbus_close(handle);
+}
+
+TEST_F(rbusMarkerTest, linkToFile)
+{
+  char name[128];
+  int32_t id = markerNextComponentId();
+
+  ASSERT_GT(id, 0);
+  markerName(name, sizeof(name), id);
+  markerWrite(target.c_str(), "keep");
+  unlink(name);
+  ASSERT_EQ(symlink(target.c_str(), name), 0);
+  markerOpenAndCheck(name);
+  EXPECT_EQ(markerRead(target.c_str()), "keep");
+}
+
+TEST_F(rbusMarkerTest, danglingLink)
+{
+  char name[128];
+  int32_t id = markerNextComponentId();
+
+  ASSERT_GT(id, 0);
+  markerName(name, sizeof(name), id);
+  unlink(name);
+  ASSERT_EQ(symlink(target.c_str(), name), 0);
+  markerOpenAndCheck(name);
+  EXPECT_NE(access(target.c_str(), F_OK), 0);
+}
+
+TEST_F(rbusMarkerTest, fifoWithoutReader)
+{
+  char name[128];
+  int32_t id = markerNextComponentId();
+
+  ASSERT_GT(id, 0);
+  markerName(name, sizeof(name), id);
+  unlink(name);
+  ASSERT_EQ(mkfifo(name, 0644), 0);
+  markerOpenAndCheck(name);
+}
+
+TEST_F(rbusMarkerTest, regularFile)
+{
+  char name[128];
+  int32_t id = markerNextComponentId();
+  rbusHandle_t handle = NULL;
+
+  ASSERT_GT(id, 0);
+  markerName(name, sizeof(name), id);
+  markerWrite(name, "data");
+  ASSERT_EQ(rbus_open(&handle, "rbusMarkerTest"), RBUS_ERROR_SUCCESS);
+  EXPECT_EQ(markerRead(name), "data");
+  rbus_close(handle);
+}
