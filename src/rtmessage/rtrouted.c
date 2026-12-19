@@ -1512,6 +1512,37 @@ rtRouted_OnMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t cons
   return RT_OK;
 }
 
+/* The topics that rtRouted_OnMessage() handles. */
+static char const* const kRouterTopics[] =
+{
+  "_RTROUTED.INBOX.SUBSCRIBE",
+  "_RTROUTED.INBOX.HELLO",
+  RTM_DISCOVER_WILDCARD_DESTINATIONS,
+  RTM_DISCOVER_REGISTERED_COMPONENTS,
+  RTM_DISCOVER_OBJECT_ELEMENTS,
+  RTM_DISCOVER_ELEMENT_OBJECTS,
+  RTROUTER_DIAG_DESTINATION,
+#ifdef WITH_SPAKE2
+  RTROUTED_KEY_EXCHANGE,
+#endif
+#ifdef MSG_ROUNDTRIP_TIME
+  RTROUTED_TRANSACTION_TIME_INFO,
+#endif
+};
+
+static int
+rtRouted_IsRouterTopic(char const* topic)
+{
+  size_t i;
+
+  for (i = 0; i < sizeof(kRouterTopics) / sizeof(kRouterTopics[0]); i++)
+  {
+    if (strcmp(topic, kRouterTopics[i]) == 0)
+      return 1;
+  }
+  return 0;
+}
+
 static void
 rtConnectedClient_Init(rtConnectedClient* clnt, int fd, struct sockaddr_storage* remote_endpoint)
 {
@@ -1551,7 +1582,49 @@ dispatch:
   rtRoutingTree_GetTopicRoutes(gRoutingTree, clnt->header.topic, &list);
   if(list)
   {
-    rtList_GetFront(list, &item);
+    rtRouteEntry* internal = NULL;
+    int clear_sender_routes = 0;
+
+    /* A message to a topic of the router itself goes to the router only.
+       Its handler adds and removes routes, possibly on this very list, so
+       the walk below must not go on after it. Other topics, such as
+       "_RTROUTED.INBOX." that also matches the inboxes of clients, take
+       the walk: the router's handler does nothing for them. */
+    item = NULL;
+    if(rtRouted_IsRouterTopic(clnt->header.topic))
+      rtList_GetFront(list, &item);
+    while(item)
+    {
+      rtTreeRoute* treeRoute;
+      rtListItem_GetData(item, (void**)&treeRoute);
+      rtListItem_GetNext(item, &item);
+      route = treeRoute ? (rtRouteEntry*)treeRoute->route : NULL;
+      if(route && route->message_handler == rtRouted_OnMessage)
+      {
+        internal = route;
+        break;
+      }
+    }
+    if(internal)
+    {
+      match_found = 1;
+      STOP_TRACKING_v2();
+#ifdef MSG_ROUNDTRIP_TIME
+      if((clnt->header.flags & rtMessageFlags_Request))
+      {
+        rtTime_Now(&ts);
+        clnt->header.T3 = (uint64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+      }
+#endif
+      rtLog_Debug("DispatchMessage topic=%s expression=%s", clnt->header.topic, internal->expression);
+      internal->message_handler(clnt, &clnt->header, clnt->read_buffer +
+          clnt->header.header_length, clnt->header.payload_length, internal->subscription);
+      item = NULL;
+    }
+    else
+    {
+      rtList_GetFront(list, &item);
+    }
     while(item)
     {
       rtTreeRoute* treeRoute;
@@ -1575,14 +1648,14 @@ dispatch:
           rtLog_Debug("DispatchMessage topic=%s expression=%s", clnt->header.topic, route->expression);
           err = route->message_handler(clnt, &clnt->header, clnt->read_buffer +
               clnt->header.header_length, clnt->header.payload_length, route->subscription);
-          if (err != RT_OK)
-          {
-            if (err == rtErrorFromErrno(EBADF))
-              rtRouted_ClearClientRoutes(clnt);
-          }
+          if (err == rtErrorFromErrno(EBADF))
+            clear_sender_routes = 1;
         }
       }
     }
+    /* Not inside the walk: the sender may own routes of this list. */
+    if (clear_sender_routes)
+      rtRouted_ClearClientRoutes(clnt);
   }
   if (!match_found && (0 == loop_safeguard))
   {
