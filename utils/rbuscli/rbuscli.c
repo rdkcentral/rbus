@@ -1105,8 +1105,20 @@ void validate_and_execute_get_cmd (int argc, char *argv[])
         return;
 
     runSteps = __LINE__;
+    if (numOfInputParams > RBUS_CLI_MAX_PARAM)
+    {
+        printf ("Too many names: a maximum of %d is allowed\r\n", RBUS_CLI_MAX_PARAM);
+        return;
+    }
     for (index = 0, i = 2; index < numOfInputParams; index++, i++)
+    {
+        if (argv[i] == NULL || argv[i][0] == '\0')
+        {
+            RBUSCLI_LOG ("Invalid arguments. Please see the help\r\n");
+            return;
+        }
         pInputParam[index] = argv[i];
+    }
 
     if(numOfInputParams == 1)
     {
