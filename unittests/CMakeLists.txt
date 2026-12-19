@@ -91,6 +91,7 @@ add_executable(rbus_gtest.bin
   rbusFilterTest.cpp
   rbusSessionTest.cpp
   rbusApiNegTest.cpp
+  rbusAsyncSubscribeTest.cpp
   rbus_unit_test_marshalling.cpp
   rbus_test_util.c
   rbus_unit_test_client.cpp

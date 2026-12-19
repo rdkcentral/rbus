@@ -56,7 +56,7 @@ flowchart TD
             RTMsg["RT Message Engine"]
             RTConn["Connection Manager"]
             RTSock["Socket Handler"]
-            RTPool["Thread Pool"]
+            RTThreads["Reader + Callback Threads"]
         end
 
         subgraph SessionLayer["Session Manager Service"]
@@ -81,7 +81,7 @@ flowchart TD
     Core --> RTMsg
     RTMsg --> RTConn
     RTConn --> RTSock
-    RTConn --> RTPool
+    RTConn --> RTThreads
     RTConn <-->|"Unix/TCP socket"| Router
     Router --> RoutingTree
     SessMgr <-->|"RBus method calls"| API
@@ -94,8 +94,9 @@ The northbound interface is the C API defined in `rbus.h`, which components incl
 - **Threading Architecture**: Multi-threaded with per-handle and per-element synchronisation.
 - **Caller Threads**: Call synchronous APIs such as `rbus_open`, `rbus_get`, `rbus_set`, `rbus_regDataElements`, and `rbus_close`. Only global handle-list operations and related callbacks are serialised with a process-wide mutex (`gMutex`); most other concurrency control is handled via per-handle/per-element locks.
 - **Worker Threads**:
-  - _Callback Thread_ (one per `rtConnection`): Reads inbound messages from the socket and dispatches them to registered handlers. Created and managed within `rtConnection.c`.
-  - _Thread Pool Workers_ (`rtThreadPool`): Processes asynchronous tasks submitted by the callback thread, including async method responses and subscription deliveries.
+  - _Reader Thread_ (`rtConnection_ReaderThread`, one per `rtConnection`): Reads inbound messages from the socket. It completes responses for threads waiting in `rtConnection_SendRequest` directly, and queues all other messages on `callback_message_list` for the callback thread. It never runs listener callbacks.
+  - _Callback Thread_ (`rtConnection_CallbackThread`, one per `rtConnection`): Drains `callback_message_list` and runs the registered listener callbacks (provider get/set/method handlers and event callbacks). Keeping it separate from the reader thread lets a callback block, or itself call `rtConnection_SendRequest`, without stopping response delivery (RDKB-26837).
+  - _Async Method Threads_: `rbusMethod_InvokeAsync` starts one detached thread per call, which performs the method invocation and then runs the caller's async callback.
   - _Value Change Detector Thread_: Polls registered property nodes at a fixed 2000 ms interval to detect value changes and trigger `RBUS_EVENT_VALUE_CHANGED` notifications to active subscribers.
   - _Async Subscribe Thread_: Manages subscription retry logic, backing off up to 60 000 ms between retries within a 600 000 ms total timeout window.
 - **Synchronization**: Per-handle mutexes (`handle_eventSubsMutex`, `handle_subsMutex`) protect the consumer and provider subscription lists respectively. Per-element mutexes (`elmMutex`) serialise access to individual element nodes in the registration tree.
@@ -170,7 +171,7 @@ sequenceDiagram
 - A consumer calling `rbusEvent_Subscribe` causes the provider to record the subscription and begin detecting value changes or accepting event publications for that subscriber.
 - A subscriber process crash or clean disconnect triggers `rbusSubscriptions_handleClientDisconnect`, which removes all subscriptions associated with that listener address without requiring explicit unsubscribe calls.
 - A provider process restart causes `rtrouted` to signal its clients; pending subscriptions are restored from the subscription cache file in `/tmp` when the provider re-registers its elements.
-- Under high message load, the thread pool in the transport layer absorbs bursty traffic through queuing, maintaining consistent component behavior.
+- Under high message load, the reader thread keeps draining the socket and queues inbound requests for the callback thread (`callback_message_list`). If more than `MAX_ALLOWED_MESSAGES` are queued because callbacks are slow, new incoming requests are dropped and `PROVIDER_NOT_RESPONDING` is logged.
 
 **Context Switching Scenarios:**
 
@@ -213,8 +214,8 @@ sequenceDiagram
 | **Handle Management**     | Maintains a process-wide list of at most 16 open `rbusHandle_t` instances. Each handle tracks the component name, element registration tree root, consumer event-subscription list, provider subscription registry, and the underlying `rtConnection`.                                                                                      | `rbus_handle.c`, `rbus_handle.h`                                                                       |
 | **Element Registry**      | Stores registered data model elements in an in-process tree (`elementNode`). Each node carries the element type, callback table, subscription list, last-change metadata, and a per-element mutex. Supports insertion, retrieval by exact name, wildcard traversal, and table row instantiation/deletion.                                   | `rbus_element.c`, `rbus_element.h`                                                                     |
 | **RBus Core Engine**      | Translates high-level API operations into typed wire messages and invokes the RT Message transport. Implements object registration (`rbus_registerObj`), element management (`rbus_addElement`), method registration, event registration, and the synchronous/asynchronous RPC primitives (`rbus_invokeRemoteMethod`).                      | `rbuscore.c`, `rbuscore.h`, `rbuscore_message.c`, `rbuscore_message.h`                                 |
-| **RT Message Transport**  | Low-level message framing, socket management, and connection lifecycle. `rtrouted.c` is the standalone routing daemon that maintains a routing tree of all registered component names and element paths. `rtConnection.c` provides the per-process client connection, including a dedicated callback thread for inbound messages.           | `rtrouted.c`, `rtConnection.c`, `rtMessage.c`, `rtSocket.c`, `rtRoutingTree.c`                         |
-| **Thread Pool**           | Fixed-size worker thread pool used by the transport layer to process inbound message callbacks concurrently without blocking the network I/O thread.                                                                                                                                                                                        | `rtThreadPool.c`, `rtThreadPool.h`                                                                     |
+| **RT Message Transport**  | Low-level message framing, socket management, and connection lifecycle. `rtrouted.c` is the standalone routing daemon that maintains a routing tree of all registered component names and element paths. `rtConnection.c` provides the per-process client connection, including a reader thread for socket I/O and a callback thread for listener dispatch.           | `rtrouted.c`, `rtConnection.c`, `rtMessage.c`, `rtSocket.c`, `rtRoutingTree.c`                         |
+| **Thread Pool**           | Generic worker thread pool compiled into librtMessage. rbus does not currently use it; inbound callbacks run on the per-connection callback thread.                                                                                                                                                                                        | `rtThreadPool.c`, `rtThreadPool.h`                                                                     |
 | **Event System**          | Manages provider-side subscription registrations keyed by `[listener, eventName, filter]`. Persists subscription state to a file under `/tmp` for recovery after provider restarts. Handles table-row-added and table-row-removed subscriptions automatically.                                                                              | `rbus_subscriptions.c`, `rbus_subscriptions.h`                                                         |
 | **Async Subscribe**       | Implements the consumer-side retry loop for `rbusEvent_SubscribeAsync`. Retries failed subscriptions with exponential back-off up to `RBUS_SUBSCRIBE_MAXWAIT` (60 000 ms) within a total window of `RBUS_SUBSCRIBE_TIMEOUT` (600 000 ms).                                                                                                   | `rbus_asyncsubscribe.c`, `rbus_asyncsubscribe.h`                                                       |
 | **Value Change Detector** | Polls properties registered by active value-change subscribers at a fixed 2000 ms period. Compares the current provider-returned value against the cached previous value and calls `rbusEvent_Publish` when a change is detected.                                                                                                           | `rbus_valuechange.c`, `rbus_valuechange.h`                                                             |
