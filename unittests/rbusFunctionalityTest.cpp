@@ -35,6 +35,7 @@ static void exec_func_test(rbusGtest_t test)
       break;
     }
     case RBUS_GTEST_METHOD_ASYNC1:
+    case RBUS_GTEST_INTERVAL_SUB2:
     {
       runtime=5;
       break;
@@ -491,6 +492,11 @@ TEST(rbusApiValueChangeTest, test2)
 TEST(rbusApiIntervalSubTest, test1)
 {
   exec_func_test(RBUS_GTEST_INTERVAL_SUB1);
+}
+
+TEST(rbusApiIntervalSubTest, test2)
+{
+  exec_func_test(RBUS_GTEST_INTERVAL_SUB2);
 }
 
 TEST(rbusAsyncSubTest, test1)

@@ -460,6 +460,47 @@ int rbusConsumer(rbusGtest_t test, pid_t pid, int runtime)
         EXPECT_EQ(rc, RBUS_ERROR_SUCCESS);
       }
       break;
+    case RBUS_GTEST_INTERVAL_SUB2:
+      {
+        /* The provider waits interval * 1000 ms in an unsigned int, and the
+           interval and the duration are signed on its side. */
+        static const struct { uint32_t interval; uint32_t duration; bool ok; } cases[] = {
+          {0, 0, true},
+          {1, 0, true},
+          {4294967, 0, true},
+          {4294968, 0, false},
+          {536870912, 0, false},
+          {UINT32_MAX, 0, false},
+          {2, UINT32_MAX, false}
+        };
+        size_t i;
+        int bad = 0;
+
+        isElementPresent(handle, "Device.rbusProvider.Param1");
+        /* The parent sees only the return code of this process. */
+        for(i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        {
+          rbusEventSubscription_t s = {"Device.rbusProvider.Param1", NULL, cases[i].interval,
+              cases[i].duration, (void *)eventReceiveHandler1, data[0], NULL, NULL, false};
+
+          rc = rbusEvent_SubscribeEx(handle, &s, 1, 0);
+          printf("interval %u duration %u: subscribe returned %d\n", cases[i].interval, cases[i].duration, rc);
+          if(cases[i].ok)
+          {
+            EXPECT_EQ(rc, RBUS_ERROR_SUCCESS);
+            if(rc != RBUS_ERROR_SUCCESS || rbusEvent_UnsubscribeEx(handle, &s, 1) != RBUS_ERROR_SUCCESS)
+              bad = 1;
+          }
+          else
+          {
+            EXPECT_EQ(rc, RBUS_ERROR_INVALID_INPUT);
+            if(rc != RBUS_ERROR_INVALID_INPUT)
+              bad = 1;
+          }
+        }
+        rc = bad ? RBUS_ERROR_BUS_ERROR : RBUS_ERROR_SUCCESS;
+      }
+      break;
     case RBUS_GTEST_SET1:
       {
         const char *param = "Device.rbusProvider.Param2";
