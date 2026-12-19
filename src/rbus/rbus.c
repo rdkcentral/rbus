@@ -1792,7 +1792,7 @@ static void _get_recursive_partialpath_handler(elementNode* node, char const* qu
 
 static rbusError_t _get_recursive_wildcard_handler_internal (rbusHandle_t handle, char const *parameterName, const char* pRequestingComp, rbusProperty_t properties, int *pCount, bool syncParents)
 {
-    if ((handle == NULL) || (pCount == NULL)) {
+    if ((handle == NULL) || (parameterName == NULL) || (pCount == NULL)) {
         return RBUS_ERROR_INVALID_INPUT;
     }
 

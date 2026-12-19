@@ -122,6 +122,15 @@ TEST_F(rbusGetRecursiveWildcardTest, NullCountRejected)
     EXPECT_EQ(appended(), 0);
 }
 
+TEST_F(rbusGetRecursiveWildcardTest, NullParameterNameRejected)
+{
+    int count = 0;
+    /* reachable from _get_callback_handler: _is_wildcard_query(NULL) is true; snprintf("%s", NULL) is undefined */
+    EXPECT_EQ(get_recursive_wildcard_handler(handle, NULL, "wcGetTest", props, &count), RBUS_ERROR_INVALID_INPUT);
+    EXPECT_EQ(count, 0);
+    EXPECT_EQ(appended(), 0);
+}
+
 TEST_F(rbusGetRecursiveWildcardTest, EmptyNameDoesNotUnderflow)
 {
     int count = 0;
