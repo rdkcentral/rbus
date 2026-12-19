@@ -1883,6 +1883,10 @@ static void _get_recursive_partialpath_handler(elementNode* node, char const* qu
 
 static rbusError_t _get_recursive_wildcard_handler_internal (rbusHandle_t handle, char const *parameterName, const char* pRequestingComp, rbusProperty_t properties, int *pCount, bool syncParents)
 {
+    if ((handle == NULL) || (parameterName == NULL) || (pCount == NULL)) {
+        return RBUS_ERROR_INVALID_INPUT;
+    }
+
     struct _rbusHandle* handleInfo = (struct _rbusHandle*)handle;
     rbusError_t result = RBUS_ERROR_SUCCESS;
     elementNode* el = NULL;
@@ -1900,7 +1904,7 @@ static rbusError_t _get_recursive_wildcard_handler_internal (rbusHandle_t handle
     snprintf(instanceName, RBUS_MAX_NAME_LENGTH, "%s", parameterName);
     int length = strlen(instanceName) - 1;
 
-    if ((instanceName[length] == '*') && (instanceName[length-1] == '.'))
+    if ((length >= 1) && (instanceName[length] == '*') && (instanceName[length-1] == '.'))
     {
         instanceName[length] = '\0';
         length--;
@@ -1943,7 +1947,7 @@ static rbusError_t _get_recursive_wildcard_handler_internal (rbusHandle_t handle
             child = child->nextSibling;
         }
     }
-    else if (instanceName[length] == '.')
+    else if ((length >= 0) && (instanceName[length] == '.'))
     {
         int hasInstance = 1;
         el = retrieveInstanceElementEx(handle, handleInfo->elementRoot, instanceName, syncParents);
