@@ -25,6 +25,8 @@
 #include "rbusProviderConsumer.h"
 #include <math.h>
 #include <cfloat>
+#include <string>
+#include <vector>
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 
 void hasProviderStarted(const char *provider);
@@ -390,6 +392,114 @@ int rbusConsumer(rbusGtest_t test, pid_t pid, int runtime)
         EXPECT_EQ(rc,RBUS_ERROR_SUCCESS);
 
         rc |= (strlen(gtest_err)) ? RBUS_ERROR_BUS_ERROR : RBUS_ERROR_SUCCESS;
+      }
+      break;
+    case RBUS_GTEST_FILTER3:
+      {
+        /* The provider refuses a filter that it cannot keep in its
+           subscription cache, and goes on answering. A NOT filter and the
+           longest values the 16-bit lengths of the cache keep are taken. */
+        enum { F_INT32, F_NOT, F_NONE, F_OBJECT, F_PROPERTY, F_NESTED_NONE,
+               F_STRING_MAX, F_STRING_LONG, F_BYTES_MAX, F_BYTES_LONG, F_COUNT };
+        static const char* names[F_COUNT] = {"int32", "not", "none", "object",
+            "property", "and with a none value", "string of 65534", "string of 65535",
+            "bytes of 65535", "bytes of 65536"};
+        static const rbusError_t expected[F_COUNT] = {RBUS_ERROR_SUCCESS,
+            RBUS_ERROR_SUCCESS, RBUS_ERROR_INVALID_INPUT, RBUS_ERROR_INVALID_INPUT,
+            RBUS_ERROR_INVALID_INPUT, RBUS_ERROR_INVALID_INPUT, RBUS_ERROR_SUCCESS,
+            RBUS_ERROR_INVALID_INPUT, RBUS_ERROR_SUCCESS, RBUS_ERROR_INVALID_INPUT};
+        rbusValue_t got = NULL;
+        int bad = 0;
+        int i;
+
+        isElementPresent(handle, event_param);
+        for(i = 0; i < F_COUNT; i++)
+        {
+          rbusEventSubscription_t s = {event_param, NULL, 0, 0, (void *)eventReceiveHandler,
+              NULL, NULL, NULL, false};
+          rbusValue_t value;
+          rbusFilter_t filter = NULL;
+
+          rbusValue_Init(&value);
+          switch(i)
+          {
+            case F_INT32:
+            case F_NOT:
+            case F_NESTED_NONE:
+              rbusValue_SetInt32(value, FILTER_VAL);
+              break;
+            case F_OBJECT:
+              {
+                rbusObject_t obj;
+                rbusObject_Init(&obj, "filter");
+                rbusValue_SetObject(value, obj);
+                rbusObject_Release(obj);
+              }
+              break;
+            case F_PROPERTY:
+              {
+                rbusProperty_t prop;
+                rbusProperty_Init(&prop, "filter", NULL);
+                rbusValue_SetProperty(value, prop);
+                rbusProperty_Release(prop);
+              }
+              break;
+            case F_STRING_MAX:
+            case F_STRING_LONG:
+              rbusValue_SetString(value,
+                  std::string(i == F_STRING_MAX ? 65534 : 65535, 'A').c_str());
+              break;
+            case F_BYTES_MAX:
+            case F_BYTES_LONG:
+              {
+                std::vector<uint8_t> bytes(i == F_BYTES_MAX ? 65535 : 65536, 'A');
+                rbusValue_SetBytes(value, bytes.data(), (int)bytes.size());
+              }
+              break;
+            default: /* F_NONE: a value with no type */
+              break;
+          }
+          rbusFilter_InitRelation(&filter, RBUS_FILTER_OPERATOR_EQUAL, value);
+          if(i == F_NOT || i == F_NESTED_NONE)
+          {
+            rbusFilter_t left = filter;
+            rbusFilter_t right = NULL;
+            rbusValue_t none;
+
+            if(i == F_NESTED_NONE)
+            {
+              rbusValue_Init(&none);
+              rbusFilter_InitRelation(&right, RBUS_FILTER_OPERATOR_EQUAL, none);
+              rbusValue_Release(none);
+            }
+            rbusFilter_InitLogic(&filter, i == F_NOT ? RBUS_FILTER_OPERATOR_NOT :
+                RBUS_FILTER_OPERATOR_AND, left, right);
+            rbusFilter_Release(left);
+            if(right)
+              rbusFilter_Release(right);
+          }
+          s.filter = filter;
+
+          rc = rbusEvent_SubscribeEx(handle, &s, 1, 0);
+          printf("filter %s: subscribe returned %d\n", names[i], rc);
+          EXPECT_EQ(rc, expected[i]) << "filter " << names[i];
+          if(rc != expected[i])
+            bad = 1;
+          if(rc == RBUS_ERROR_SUCCESS && rbusEvent_UnsubscribeEx(handle, &s, 1) != RBUS_ERROR_SUCCESS)
+            bad = 1;
+          rbusFilter_Release(filter);
+          rbusValue_Release(value);
+        }
+
+        /* the provider still answers */
+        rc = rbus_get(handle, event_param, &got);
+        EXPECT_EQ(rc, RBUS_ERROR_SUCCESS);
+        if(rc != RBUS_ERROR_SUCCESS)
+          bad = 1;
+        if(got)
+          rbusValue_Release(got);
+        /* The parent sees only the return code of this process. */
+        rc = bad ? RBUS_ERROR_BUS_ERROR : RBUS_ERROR_SUCCESS;
       }
       break;
     case RBUS_GTEST_ASYNC_SUB1:
