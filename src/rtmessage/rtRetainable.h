@@ -38,6 +38,12 @@ typedef struct rtRetainable
 void rtRetainable_retainInternal(rtRetainable* r);
 void rtRetainable_releaseInternal(rtRetainable* r, void (*Destructor)(rtRetainable*));
 
+/* Drop one reference and return 1 when it was the last one, without calling
+   a destructor. For destructors that free a list in a loop: they take the
+   next element only when this returns 1. It uses the same lock as
+   rtRetainable_releaseInternal() when there are no atomics. */
+int rtRetainable_releaseLast(rtRetainable* r);
+
 #ifdef __cplusplus
 }
 #endif
