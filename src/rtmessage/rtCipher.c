@@ -74,6 +74,9 @@ CreateSpake2PlusInstance(rtMessage const opts, SPAKE2PLUS** spake2_ctx)
   int             client_or_server;
   bool            is_server;
 
+  if(!opts)
+    return rtErrorFromErrno(EINVAL);
+
   APPLY_STRING_OPTION(opts, RT_CIPHER_SPAKE2_CLIENT_ID,     client_id,    "client");
   APPLY_STRING_OPTION(opts, RT_CIPHER_SPAKE2_SERVER_ID,     server_id,    "server");
   APPLY_STRING_OPTION(opts, RT_CIPHER_SPAKE2_AUTH_DATA,     auth_data,    "Use SPAKE2+ latest version.");
@@ -95,6 +98,13 @@ CreateSpake2PlusInstance(rtMessage const opts, SPAKE2PLUS** spake2_ctx)
       rtLog_Error("Failed to intiailize spake2+.  %s parameter is required but not found.", RT_CIPHER_SPAKE2_VERIFY_L);
       return rtErrorFromErrno(EINVAL);
     }
+
+    if(!verify_L_str || verify_L_str[0] == '\0')   /* not a string (NULL) or empty: rtBase64_decode would read in[in_size - 2] with in_size 0 */
+    {
+      rtLog_Error("Failed to intiailize spake2+.  %s parameter is not a non-empty string.", RT_CIPHER_SPAKE2_VERIFY_L);
+      return rtErrorFromErrno(EINVAL);
+    }
+
     if(rtBase64_decode((unsigned char const*)verify_L_str, (const unsigned int)strlen(verify_L_str), 
                        (void**)&verify_L, (unsigned int*)&verify_L_len) != RT_OK)
     {
@@ -107,6 +117,13 @@ CreateSpake2PlusInstance(rtMessage const opts, SPAKE2PLUS** spake2_ctx)
       rtLog_Error("Failed to intiailize spake2+.  %s parameter is required but not found.", RT_CIPHER_SPAKE2_VERIFY_W0);
       return rtErrorFromErrno(EINVAL);
     }
+
+    if(!verify_w0_str || verify_w0_str[0] == '\0')
+    {
+      rtLog_Error("Failed to intiailize spake2+.  %s parameter is not a non-empty string.", RT_CIPHER_SPAKE2_VERIFY_W0);
+      return rtErrorFromErrno(EINVAL);
+    }
+
     if(rtBase64_decode((unsigned char const*)verify_w0_str, (const unsigned int)strlen(verify_w0_str), 
                        (void**)&verify_w0, (unsigned int*)&verify_w0_len) != RT_OK)
     {
@@ -121,6 +138,13 @@ CreateSpake2PlusInstance(rtMessage const opts, SPAKE2PLUS** spake2_ctx)
       rtLog_Error("Failed to intiailize spake2+.  %s parameter is required but not found.", RT_CIPHER_SPAKE2_PSK);
       return rtErrorFromErrno(EINVAL);
     }
+
+    if(!psk)   /* the option exists but is not a string: strlen(NULL) below */
+    {
+      rtLog_Error("Failed to intiailize spake2+.  %s parameter is not a string.", RT_CIPHER_SPAKE2_PSK);
+      return rtErrorFromErrno(EINVAL);
+    }
+
   }
 
   if ((ret = spake2plus_init( spake2_ctx,
