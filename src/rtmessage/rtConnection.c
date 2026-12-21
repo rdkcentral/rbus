@@ -1548,9 +1548,6 @@ _rtConnection_ReadAndDropBytes(int fd, unsigned int bytes_to_read)
 
   while (0 < bytes_to_read)
   {
-    fd_set read_fds;
-    FD_ZERO(&read_fds);
-    FD_SET(fd, &read_fds);
 
     ssize_t n = recv(fd, buff, (sizeof(buff) > bytes_to_read ? bytes_to_read : sizeof(buff)), MSG_NOSIGNAL);
     if (n == 0)
