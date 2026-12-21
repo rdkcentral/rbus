@@ -501,6 +501,8 @@ static void rbusSubscriptions_loadCache(rbusSubscriptions_t subscriptions)
         memcpy(sub->listener, buff->data + buff->posRead, length);
         buff->posRead += length;
 
+        if(sub->listener[0] == '\0') goto remove_bad_file;
+
         //read eventName
         if(rbusBuffer_ReadUInt16(buff, &type) < 0) goto remove_bad_file;
         if(rbusBuffer_ReadUInt16(buff, &length) < 0) goto remove_bad_file;
