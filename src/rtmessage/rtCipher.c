@@ -24,6 +24,7 @@
 #include "rtBase64.h"
 #include "rtMemory.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 #include <sys/socket.h>
@@ -115,12 +116,14 @@ CreateSpake2PlusInstance(rtMessage const opts, SPAKE2PLUS** spake2_ctx)
     if(rtMessage_GetString(opts, RT_CIPHER_SPAKE2_VERIFY_W0, &verify_w0_str) != RT_OK)
     {
       rtLog_Error("Failed to intiailize spake2+.  %s parameter is required but not found.", RT_CIPHER_SPAKE2_VERIFY_W0);
+      free((void*)verify_L);
       return rtErrorFromErrno(EINVAL);
     }
 
     if(!verify_w0_str || verify_w0_str[0] == '\0')
     {
       rtLog_Error("Failed to intiailize spake2+.  %s parameter is not a non-empty string.", RT_CIPHER_SPAKE2_VERIFY_W0);
+      free((void*)verify_L);
       return rtErrorFromErrno(EINVAL);
     }
 
@@ -128,6 +131,7 @@ CreateSpake2PlusInstance(rtMessage const opts, SPAKE2PLUS** spake2_ctx)
                        (void**)&verify_w0, (unsigned int*)&verify_w0_len) != RT_OK)
     {
       rtLog_Error("Failed to intiailize spake2+.  %s parameter invalid base64 string.", RT_CIPHER_SPAKE2_VERIFY_L);
+      free((void*)verify_L);
       return rtErrorFromErrno(EINVAL);
     }
   }
