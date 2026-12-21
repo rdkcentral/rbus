@@ -134,6 +134,12 @@ rtError rtBase64_decode(const unsigned char * in, const unsigned int in_size,  v
         rtLog_Error("Cannot decode more than %d bytes. Request for %d bytes is denied.", RBUS_BASE64_DATA_SIZE_LIMIT, in_size);
         return RT_ERROR;
     }
+    if(0 == in_size)
+    {
+        /* 0 passes the multiple-of-four test below and the padding checks would read in[in_size - 2] / in[in_size - 1] */
+        rtLog_Error("Illegal base64 encoding. Length is 0.");
+        return RT_ERROR;
+    }
     int num_padding_bytes = 0;
     if(0 != (in_size % 4))
     {
