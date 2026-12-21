@@ -4623,6 +4623,8 @@ rbusError_t rbusTable_getRowNames(
     struct _rbusHandle* handleInfo = (struct _rbusHandle*) handle;
 
     VERIFY_NULL(handle);
+    VERIFY_NULL(tableName);
+    VERIFY_NULL(rowNames);
 
     if (handleInfo->m_handleType != RBUS_HWDL_TYPE_REGULAR)
         return RBUS_ERROR_INVALID_HANDLE;
