@@ -1553,3 +1553,51 @@ TEST_F(TestServer, rtmsg_rtLog_test1)
    sloghandler = rtLogGetLogHandler();
    EXPECT_EQ(sloghandler, handler);
 }
+
+/* Regression tests for bounded rtMessage parsing and NULL handling */
+
+TEST_F(TestServer, rtmsg_FromBytes_BoundedParsing)
+{
+    const uint8_t valid[] = {'{', '"', 'a', '"', ':', '1', '}'};
+    const uint8_t truncated[] = {'{', '"', 'a', '"', ':', '1'};
+    rtMessage msg = NULL;
+    int32_t value = 0;
+
+    /* Valid JSON without NUL terminator */
+    EXPECT_EQ(rtMessage_FromBytes(&msg, valid, sizeof(valid)), RT_OK);
+    ASSERT_NE(msg, nullptr);
+    EXPECT_EQ(rtMessage_GetInt32(msg, "a", &value), RT_OK);
+    EXPECT_EQ(value, 1);
+    rtMessage_Release(msg);
+
+    /* Truncated JSON must fail and clear output */
+    msg = NULL;
+    EXPECT_EQ(rtMessage_FromBytes(&msg, truncated, sizeof(truncated)), RT_FAIL);
+    EXPECT_EQ(msg, nullptr);
+}
+
+TEST_F(TestServer, rtmsg_FromBytes_InvalidArguments)
+{
+    const uint8_t valid[] = {'{', '}'};
+    rtMessage msg = NULL;
+
+    EXPECT_EQ(rtMessage_FromBytes(NULL, valid, sizeof(valid)),
+              RT_ERROR_INVALID_ARG);
+
+    EXPECT_EQ(rtMessage_FromBytes(&msg, NULL, sizeof(valid)),
+              RT_ERROR_INVALID_ARG);
+    EXPECT_EQ(msg, nullptr);
+
+    EXPECT_EQ(rtMessage_FromBytes(&msg, valid, 0),
+              RT_ERROR_INVALID_ARG);
+    EXPECT_EQ(msg, nullptr);
+
+    EXPECT_EQ(rtMessage_FromBytes(&msg, valid, -1),
+              RT_ERROR_INVALID_ARG);
+    EXPECT_EQ(msg, nullptr);
+}
+
+TEST_F(TestServer, rtmsg_Release_NullHandling)
+{
+    EXPECT_EQ(rtMessage_Release(NULL), RT_OK);
+}

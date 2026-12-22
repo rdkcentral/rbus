@@ -23,12 +23,22 @@
 
 
 #include "rtError.h"
+#include <stddef.h>
 #include <stdint.h>
 #ifdef MSG_ROUNDTRIP_TIME
 #include <time.h>
 #endif
 
 #define RTMSG_HEADER_MAX_TOPIC_LENGTH 256
+
+/*
+ * Shared wire-payload bound for the router and client connection code.
+ * The build may override this with RTMSG_MAX_PAYLOAD_LENGTH; keep it at or
+ * below INT_MAX because routing and read APIs use int lengths.
+ */
+#ifndef RTMSG_MAX_PAYLOAD_LENGTH
+#define RTMSG_MAX_PAYLOAD_LENGTH ((size_t)16 * 1024 * 1024)
+#endif
 
 // size of all fields in 
 // #define RTMSG_HEADER_SIZE (24 + (2 * RTMSG_HEADER_MAX_TOPIC_LENGTH))
