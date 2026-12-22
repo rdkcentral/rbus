@@ -1908,7 +1908,7 @@ rtConnectedClient_Read(rtConnectedClient* clnt)
         if (payload > RTMSG_MAX_PAYLOAD_LENGTH)
         {
           rtLog_Info("Requested payload_length (%u) exceeds maximum supported size (%zu). Rejecting and disconnecting client.",
-                     clnt->header.payload_length, RTMSG_MAX_PAYLOAD_LENGTH);
+                     clnt->header.payload_length, (size_t)RTMSG_MAX_PAYLOAD_LENGTH);
           rtConnectedClient_Reset(clnt);
           return RT_ERROR;
         }
