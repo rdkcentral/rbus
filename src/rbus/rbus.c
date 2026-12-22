@@ -5142,6 +5142,12 @@ decode_error:
     *elemInfo = NULL;
 
 exit:
+    if(errorcode != RBUS_ERROR_SUCCESS && *elemInfo)
+    {
+        rbusElementInfo_free(handle, *elemInfo);
+        *elemInfo = NULL;
+    }
+
     for(d = 0; d < numDestinations; d++)
         free(destinations[d]);
 
