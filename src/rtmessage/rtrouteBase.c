@@ -157,7 +157,7 @@ rtRouteDirect_SendMessage(const rtPrivateClientInfo* pClient, uint8_t const* pIn
     rtMessageHeader new_header;
     ssize_t bytes_sent;
 
-    if (pClient && pInBuff && (inLength > 0))
+    if (pClient && pInBuff && (inLength > 0) && (memchr(pClient->clientTopic, '\0', sizeof(pClient->clientTopic)) != NULL))
     {
         rtMessageHeader_Init(&new_header);
         new_header.sequence_number = 1;
