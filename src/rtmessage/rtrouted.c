@@ -915,6 +915,7 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
   uint32_t route_id = 0;
   uint32_t i = 0;
   int32_t add_subscrption = 0;
+  int bind_inbox = 0;
   rtMessage m;
   rtMessage response = NULL;
   rtError rc = RT_OK;
@@ -934,7 +935,9 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
     {
       if(1 == add_subscrption)
       {
-        if (strstr(expression, ".INBOX."))
+        if (strstr(expression, ".INBOX.") && expression[strlen(expression) - 1] == '.')
+          rc = RT_ERROR_INVALID_ARG;
+        if (rc == RT_OK && strstr(expression, ".INBOX."))
         {
           rtConnectedClient* owner = rtRouted_FindInboxOwner(expression);
           if (owner && owner != sender)
@@ -951,7 +954,7 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
             }
             else
             {
-              rtString_Copy(sender->inbox, expression, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+              bind_inbox = sender->inbox[0] == '\0';
             }
           }
         }
@@ -979,6 +982,12 @@ rtRouted_OnMessageSubscribe(rtConnectedClient* sender, rtMessageHeader* hdr, uin
             subscription->id = route_id;
             subscription->client = sender;
             rc = rtRouted_AddRoute(rtRouted_ForwardMessage, expression, subscription);
+          }
+
+          if (rc == RT_OK && bind_inbox)
+          {
+            rtString_Copy(sender->inbox, expression, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+            rtRouted_SendAdvisoryMessage(sender, rtAdviseClientConnect);
           }
         }
       }

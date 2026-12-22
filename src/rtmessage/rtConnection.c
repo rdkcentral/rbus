@@ -1216,6 +1216,13 @@ rtConnection_SendInternal(rtConnection con, uint8_t const* buff, uint32_t n, cha
   if (!con)
     return rtErrorFromErrno(EINVAL);
 
+  if ((size_t)n > RTMSG_MAX_PAYLOAD_LENGTH)
+  {
+    rtLog_Warn("Rejecting outgoing RTMessage payload of %u bytes; configured maximum is %zu bytes",
+               n, RTMSG_MAX_PAYLOAD_LENGTH);
+    return RT_ERROR_INVALID_ARG;
+  }
+
 #ifdef MSG_ROUNDTRIP_TIME
   rtTime_t send_time;
   rtTime_Now(&send_time);
@@ -1241,6 +1248,13 @@ rtConnection_SendInternal(rtConnection con, uint8_t const* buff, uint32_t n, cha
   {
     message = (uint8_t *) buff;
     message_length = n;
+  }
+
+  if ((size_t)message_length > RTMSG_MAX_PAYLOAD_LENGTH)
+  {
+    rtLog_Warn("Rejecting outgoing RTMessage payload of %u bytes after encoding; configured maximum is %zu bytes",
+               message_length, RTMSG_MAX_PAYLOAD_LENGTH);
+    return RT_ERROR_INVALID_ARG;
   }
 
   max_attempts = 3;
@@ -1648,6 +1662,13 @@ rtConnection_Read(rtConnection con, int32_t timeout)
 
     if (err == RT_OK)
     {
+      if ((size_t)msginfo->header.payload_length > RTMSG_MAX_PAYLOAD_LENGTH)
+      {
+        rtLog_Error("Payload length %u exceeds configured maximum %zu",
+                    msginfo->header.payload_length, RTMSG_MAX_PAYLOAD_LENGTH);
+        rtMessageInfo_Release(msginfo);
+        return RT_NO_CONNECTION;
+      }
       if (msginfo->header.payload_length > (uint32_t)INT_MAX)
       {
         rtLog_Error("Payload length too large: %u", msginfo->header.payload_length);
