@@ -699,6 +699,13 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
 {
   ssize_t bytes_sent;
 
+  if (!hdr || !subscription || !subscription->client || !subscription->client->send_buffer)
+    return RT_ERROR;
+
+  /* topic and reply_topic are fixed-size arrays from the wire: they must be NUL terminated before any %s logging or string copy */
+  if (memchr(hdr->topic, '\0', sizeof(hdr->topic)) == NULL || memchr(hdr->reply_topic, '\0', sizeof(hdr->reply_topic)) == NULL)
+    return RT_ERROR;
+
   (void) sender;
 
   if(1 == g_enable_traffic_monitor)
@@ -714,8 +721,11 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   new_header.topic_length = hdr->topic_length;
   new_header.reply_topic_length = hdr->reply_topic_length;
   new_header.flags = hdr->flags;
-  rtString_Copy(new_header.topic, hdr->topic, RTMSG_HEADER_MAX_TOPIC_LENGTH);
-  rtString_Copy(new_header.reply_topic, hdr->reply_topic, RTMSG_HEADER_MAX_TOPIC_LENGTH);
+  strncpy(new_header.topic, hdr->topic, RTMSG_HEADER_MAX_TOPIC_LENGTH - 1);
+  new_header.topic[RTMSG_HEADER_MAX_TOPIC_LENGTH - 1] = '\0';
+  strncpy(new_header.reply_topic, hdr->reply_topic, RTMSG_HEADER_MAX_TOPIC_LENGTH - 1);
+  new_header.reply_topic[RTMSG_HEADER_MAX_TOPIC_LENGTH - 1] = '\0';
+
 
 #ifdef MSG_ROUNDTRIP_TIME
   new_header.T1 = hdr->T1;
