@@ -702,6 +702,10 @@ rtRouted_ForwardMessage(rtConnectedClient* sender, rtMessageHeader* hdr, uint8_t
   if (!hdr || !subscription || !subscription->client || !subscription->client->send_buffer)
     return RT_ERROR;
 
+  /* topic and reply_topic are fixed-size arrays from the wire: they must be NUL terminated before any %s logging or string copy */
+  if (memchr(hdr->topic, '\0', sizeof(hdr->topic)) == NULL || memchr(hdr->reply_topic, '\0', sizeof(hdr->reply_topic)) == NULL)
+    return RT_ERROR;
+
   (void) sender;
 
   if(1 == g_enable_traffic_monitor)
