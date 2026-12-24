@@ -2009,7 +2009,10 @@ int main(int argc, char* argv[])
         config_file = optarg;
         break;
       case 's':
-        socket_name[num_listeners++] = optarg;
+        if (num_listeners < RTMSG_MAX_LISTENING_SOCKETS)
+          socket_name[num_listeners++] = optarg;
+        else
+          rtLog_Warn("too many -s options, ignoring %s (maximum %d)", optarg, RTMSG_MAX_LISTENING_SOCKETS);
         break;
       case 'd':
         use_no_delay = 0;
